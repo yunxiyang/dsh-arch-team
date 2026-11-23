@@ -82,7 +82,7 @@ Session persistence 和 `sessionQuery` 继续用于读取 DSH 原生会话事实
 | 工具与角色 | 输入 | 成功结果 |
 | --- | --- | --- |
 | `team_handoff`，架构师与指挥官 | `kind`、`content`、`workId?`、`replyToInteractionId?` | `{ workId, interactionId }`。 |
-| `delegate`，指挥官 | `workId`、`target`、`work`（目标、范围、依据、约束与交付的正文）、`parentInteractionId?` | `{ workId, interactionId }`。 |
+| `delegate`，指挥官 | `workId`、`target`、`delivery: document / code / review`、`work`（目标、范围、依据与约束的正文）、`parentInteractionId?` | `{ workId, interactionId }`。 |
 | `wait_for`，架构师与指挥官 | `workId`、`interactionId`、`until: handoff / reply / member_outcome` | `{ state: ready, interactionId, outcome }`，或 `{ state: waiting, waitId }` 并结束 turn。`outcome` 含所匹配事实的身份、类型和正文。 |
 | `member_report`，专业成员 | 原分派 `interactionId`、`kind: question / result / failure`、`content` | 问答 `{ questionInteractionId, content }`，交付或失败 `{ accepted: true, reportInteractionId }`。 |
 | `member_reply`，指挥官 | 问题 `interactionId`、`content` | `{ accepted: true, interactionId }`，其中 `interactionId` 为答复记录身份。 |

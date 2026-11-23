@@ -19,3 +19,4 @@ it.each<{ role: Role; file: string; allowed: boolean }>([
 ])('$role write intent for $file is $allowed', ({ role, file, allowed }) => {
   expect(permitsWrite(role, root, `${root}/${file}`)).toBe(allowed)
 })
+

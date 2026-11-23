@@ -183,7 +183,7 @@ it('delivers a member question to a waiting commander and returns the answer in 
     const work = incoming('work')
     if (work && first('delegate')) {
       workId = work[2]!
-      return useTool('delegate', 'delegate', { workId, target: 'explorer', work: 'Write notes' })
+      return useTool('delegate', 'delegate', { workId, target: 'explorer', delivery: 'document', work: 'Write notes' })
     }
     const dispatched = result('delegate')
     if (dispatched && first('wait-member')) {

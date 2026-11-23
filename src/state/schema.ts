@@ -10,11 +10,15 @@ const id = z.string().min(1)
 export const handoffKinds = ['work', 'supplement', 'ask', 'reply', 'report', 'blocked'] as const
 export const handoffKindSchema = z.enum(handoffKinds)
 export const specialistRoles = ['explorer', 'executor', 'reviewer'] as const
+export const deliveryKinds = ['document', 'code', 'review'] as const
+export const deliveryKindSchema = z.enum(deliveryKinds)
+export type DeliveryKind = z.infer<typeof deliveryKindSchema>
 const workSchema = z.strictObject({ workId: id, startedAt: z.int(), endedAt: z.int().optional() })
 const interactionSchema = z.strictObject({
   interactionId: id, workId: id, senderSessionId: id, targetSessionId: id,
   kind: z.enum([...handoffKinds, 'delegate', 'question', 'result', 'failure', 'member_reply']),
   content: id, createdAt: z.int(), callId: id,
+  delivery: deliveryKindSchema.optional(),
   parentInteractionId: id.optional(), replyToInteractionId: id.optional(),
   attemptId: id, messageId: id.optional(),
   deliveryState: z.enum(['dispatching', 'accepted', 'failed', 'unknown', 'recorded']),

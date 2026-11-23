@@ -14,7 +14,7 @@ import type { Role } from './roles.ts'
 export type ArchitectSnapshot = Extract<Snapshot, { role: 'architect' }>
 type ReadyTeam = Extract<ArchitectSnapshot['team'], { state: 'ready' }>
 
-export const readyMessage = 'The member session is ready for instructions from the commander.'
+export const readyMessage = '成员会话已就绪。指挥官会通过分派把工作交给你；收到分派之前，你保持待命。'
 
 export class TeamService {
   private readonly initializing = new Map<SessionId, Promise<void>>()

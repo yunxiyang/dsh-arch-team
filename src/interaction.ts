@@ -4,7 +4,7 @@ import { HarnessError } from '@deepseek-ai/dsh-llm'
 import { SessionId, type UserMessage } from '@deepseek-ai/dsh-session'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
-import type { Interaction, Listener, Snapshot, UserRequest } from './state/schema.ts'
+import type { DeliveryKind, Interaction, Listener, Snapshot, UserRequest } from './state/schema.ts'
 import type { StateStore } from './state/store.ts'
 import type { TeamService } from './team.ts'
 import { readRecovery, readReference, readyWaitResults, receivedMessageIds, renderInteraction, TeamDeliveryReceiptError, Transport } from './transport.ts'
@@ -14,6 +14,7 @@ type Handoff = 'work' | 'supplement' | 'ask' | 'reply' | 'report' | 'blocked'
 type Caller = { agent: Agent; team: Team; exec: ToolRunContext }
 type Answer = { questionInteractionId: string; content: string }
 type Draft = Pick<Interaction, 'workId' | 'targetSessionId' | 'kind' | 'content' | 'parentInteractionId' | 'replyToInteractionId'>
+  & { delivery?: DeliveryKind | undefined }
 
 export class TeamError extends HarnessError {}
 
@@ -72,12 +73,12 @@ export class Interactions {
     return receipt
   }
 
-  async delegate(exec: ToolRunContext, input: { workId: string; target: 'explorer' | 'executor' | 'reviewer'; work: string; parentInteractionId?: string | undefined }) {
+  async delegate(exec: ToolRunContext, input: { workId: string; target: 'explorer' | 'executor' | 'reviewer'; delivery: DeliveryKind; work: string; parentInteractionId?: string | undefined }) {
     const receipt = await this.sendAfterCommit(exec, async caller => {
       requireRole(caller, 'commander')
       const workId = requireWork(caller.team, input.workId).workId
       await this.validateParent(caller, workId, input.parentInteractionId)
-      return { workId, kind: 'delegate', targetSessionId: caller.team.members[input.target].childId,
+      return { workId, kind: 'delegate', delivery: input.delivery, targetSessionId: caller.team.members[input.target].childId,
         content: input.work, parentInteractionId: input.parentInteractionId }
     })
     await this.triggerListeners(exec, receipt.workId, receipt.interactionId)

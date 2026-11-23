@@ -4,7 +4,7 @@ import { HarnessError } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-shell'
 import type { Interactions } from './interaction.ts'
 import type { Role } from './roles.ts'
-import { handoffKinds, specialistRoles } from './state/schema.ts'
+import { deliveryKinds, handoffKinds, specialistRoles } from './state/schema.ts'
 
 const text = { type: 'string', required: true } as const
 const optionalText = { type: 'string' } as const
@@ -54,8 +54,8 @@ export function installTeamTools(agent: Agent, role: Role, interactions: Interac
     }))
   } else if (role === 'commander') {
     tools.push(defineTool({
-      name: 'delegate', description: '给一个固定专业成员分派一片工作。正文写明目标、范围、依据、约束和交付。',
-      parameters: { workId: text, target: { ...text, enum: specialistRoles }, work: text, parentInteractionId: optionalText },
+      name: 'delegate', description: '给一个固定专业成员分派一片交付。delivery 写明这次要交的东西：document 是文档交付，code 是代码与单元测试交付，review 是功能测试与审查交付。正文写明目标、范围、依据和约束。',
+      parameters: { workId: text, target: { ...text, enum: specialistRoles }, delivery: { ...text, enum: deliveryKinds }, work: text, parentInteractionId: optionalText },
       output: { schema: receipt, render: (_args, value) => json(value) },
       execute: (args, exec) => interactions.delegate(exec, args),
     }), defineTool({
@@ -67,7 +67,11 @@ export function installTeamTools(agent: Agent, role: Role, interactions: Interac
     }))
   } else {
     tools.push(defineTool({
-      name: 'member_report', description: '按原分派 interactionId 向指挥官同步提问，或明确提交这片工作的交付或失败。',
+      name: 'member_report', description: role === 'explorer'
+        ? '按原分派 interactionId 向指挥官同步提问，或提交本次文档交付的完成或失败。'
+        : role === 'executor'
+        ? '按原分派 interactionId 向指挥官同步提问，或提交本次代码与单元测试交付的完成或失败。'
+        : '按原分派 interactionId 向指挥官同步提问，或提交本次功能测试与审查交付的完成或失败。',
       parameters: { interactionId: text, kind: { ...text, enum: ['question', 'result', 'failure'] }, content: text },
       output: { schema: { type: 'object', additionalProperties: false, properties: {
         questionInteractionId: optionalText, content: optionalText, accepted: { type: 'boolean' }, reportInteractionId: optionalText,
@@ -78,8 +82,8 @@ export function installTeamTools(agent: Agent, role: Role, interactions: Interac
   if (role === 'executor' || role === 'reviewer') {
     tools.push(defineTool({
       name: 'run_checks', description: role === 'executor'
-        ? '在只读工作区运行构建检查或单元测试命令，返回退出码和输出。'
-        : '在只读工作区运行功能测试命令，返回退出码和输出。',
+        ? '运行本次代码和单元测试交付的构建检查或单元测试命令，返回退出码和输出。命令验证的是你本次交付的代码与单测。'
+        : '运行本次功能测试交付的功能测试命令，返回退出码和输出。命令验证的是你本次交付的功能测试与审查结论。',
       parameters: { command: text },
       output: { schema: { type: 'object', additionalProperties: false, properties: {
         exitCode: { type: 'integer', required: true }, stdout: text, stderr: text,
