@@ -1,0 +1,68 @@
+import type { Context } from '@deepseek-ai/cordis'
+import type { Session, SessionId } from '@deepseek-ai/dsh-session'
+import type { Domain, KvTable } from '@deepseek-ai/dsh-storage-domain'
+import { archTeamDomainSpec, snapshotSchema, type Snapshot } from './schema.ts'
+
+type Change = (previous: Snapshot | null) => Snapshot
+type SessionRef = Session | SessionId
+
+function sessionIdOf(session: SessionRef): SessionId {
+  return typeof session === 'string' ? session : session.id
+}
+
+export class StateStore {
+  private readonly locks = new Map<SessionId, Promise<void>>()
+  private constructor(
+    private readonly domain: Domain<typeof archTeamDomainSpec>,
+    private readonly table: KvTable<SessionId, Snapshot>,
+  ) {}
+
+  static async open(ctx: Pick<Context, 'storageDomain'>): Promise<StateStore> {
+    const domain = await ctx.storageDomain.open(archTeamDomainSpec)
+    return new StateStore(domain, domain.table('sessions'))
+  }
+
+  withTeamLock<T>(rootId: SessionId, run: (tx: {
+    read: (session: SessionRef) => Snapshot | null
+    update: (session: SessionRef, change: Change) => Promise<Snapshot>
+  }) => Promise<T>): Promise<T> {
+    const result = (this.locks.get(rootId) ?? Promise.resolve()).then(() => run({
+      read: session => this.read(session),
+      update: (session, change) => this.update(rootId, session, change),
+    }))
+    const settled = result.then(() => undefined, () => undefined)
+    this.locks.set(rootId, settled)
+    void settled.then(() => {
+      if (this.locks.get(rootId) === settled) this.locks.delete(rootId)
+    })
+    return result
+  }
+
+  read(session: SessionRef): Snapshot | null {
+    return this.table.get(sessionIdOf(session)) ?? null
+  }
+
+  async readStored(id: SessionId): Promise<Snapshot | null> {
+    return this.read(id)
+  }
+
+  entries(): IterableIterator<[SessionId, Snapshot]> {
+    return this.table.entries()
+  }
+
+  async close(): Promise<void> {
+    await this.domain.close()
+  }
+
+  private async update(rootId: SessionId, session: SessionRef, change: Change): Promise<Snapshot> {
+    const sessionId = sessionIdOf(session)
+    const previous = this.read(sessionId)
+    const next = snapshotSchema.parse(change(previous))
+    if (next.rootSessionId !== rootId || next.sessionId !== sessionId || next.revision !== (previous?.revision ?? 0) + 1
+      || (previous && (previous.rootSessionId !== rootId || previous.role !== next.role))) {
+      throw new Error(`Session ${sessionId}: invalid arch-team identity or revision`)
+    }
+    await this.table.put(sessionId, next)
+    return next
+  }
+}

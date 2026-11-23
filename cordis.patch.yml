@@ -1,0 +1,33 @@
+- insert:
+    - id: arch-team
+      name: dsh-arch-team
+    - id: arch-team-architect
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: arch-team-architect
+        name: "架构师"
+        plugins: []
+    - id: arch-team-commander
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: arch-team-commander
+        name: "指挥官"
+        plugins: []
+    - id: arch-team-explorer
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: arch-team-explorer
+        name: "探索者"
+        plugins: []
+    - id: arch-team-executor
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: arch-team-executor
+        name: "执行者"
+        plugins: []
+    - id: arch-team-reviewer
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: arch-team-reviewer
+        name: "审查官"
+        plugins: []

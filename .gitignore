@@ -1,0 +1,49 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Tool caches
+.cache/
+.vite/
+.vite-temp/
+.turbo/
+
+# Test output
+coverage/
+.nyc_output/
+test-results/
+playwright-report/
+.vitest/
+
+# TypeScript and build metadata
+*.tsbuildinfo
+
+# Local runtime state
+.dsh/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.pid
+*.lock
+
+# Environment and credentials
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.pem
+*.key
+*.p12
+
+# Logs and packages
+*.log
+pnpm-debug.log*
+npm-debug.log*
+*.tgz
+.yalc/
+
+# Editor and OS files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

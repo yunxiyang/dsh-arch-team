@@ -1,0 +1,30 @@
+# dsh-arch-team
+
+在 DSH 的普通会话中选择「架构师」后，首条用户消息初始化四个固定成员。架构师和指挥官可以双向交接，指挥官向专业成员分派工作并等待明确交付。成员可以在原工具调用中等待指挥官回答。
+
+## 本地开发
+
+插件状态使用 DSH 提供的 `storage-domain` 独立保存。每个参与 Session 对应 `arch_team` 领域中的一条 `sessions` 记录，写入由领域后端确认后才完成。插件不需要修改 DSH 宿主源码，也不依赖宿主的 Session 扩展事件写入接口。
+
+本地开发和测试仍使用同级 `deepseek-harness` 源码提供类型、测试夹具和构建依赖。Desktop profile 由宿主提供 `storage-domain` 及其后端，插件只打开自己的领域并管理句柄生命周期。
+
+在插件目录安装依赖并运行检查。
+
+```sh
+pnpm install
+pnpm check
+```
+
+使用宿主源码的 `pnpm dsh` 启动 Web profile。新建开发 profile 时先从 `web` 模板初始化，再加入插件包。启动命令会打印浏览器登录地址。
+
+```sh
+pnpm dsh --profile arch-team-web --from-default-profile web --dump-config
+pnpm dsh plugin --profile arch-team-web add ../dsh-arch-team
+pnpm dsh --profile arch-team-web --host 127.0.0.1 --port 0 --no-open
+```
+
+## 角色工具
+
+探索者可编辑 Markdown、MDX、reStructuredText、AsciiDoc 和文本文件。执行者可编辑源码及单元测试。审查官的写入范围采用功能测试目录或文件命名，例如 `tests/functional/` 和 `example.e2e.ts`。执行者、审查官使用 `run_checks` 在宿主只读沙箱中执行检查。
+
+当前核心团队由架构师、指挥官、探索者、执行者和审查官组成。修补匠的接入安排在核心协作之后，见[开发计划](docs/plan.md)。
