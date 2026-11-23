@@ -225,27 +225,102 @@ export class Interactions {
   }
 
   async finish(exec: ToolRunContext, workId: string) {
-    const { caller } = await this.locked(exec, async (caller, tx) => {
+    const { value } = await this.locked(exec, async caller => {
       requireRole(caller, 'architect')
       requireWork(caller.team, workId)
-      await tx.update(caller.agent.session, state => {
-        if (state?.role !== 'architect') throw new TeamError('Missing architect state', 'ARCH_STATE_MISSING')
-        return { ...state, revision: state.revision + 1,
-          works: state.works?.map(work => work.workId === workId ? { ...work, endedAt: Date.now() } : work) ?? [] }
-      })
+      return caller.team
+    })
+    await this.endWork(value, workId, 'finished')
+    return { accepted: true as const, workId }
+  }
+
+  async stop(exec: ToolRunContext, input: { workId?: string | undefined; reason: string }) {
+    const { value: { team, workIds } } = await this.locked(exec, async caller => {
+      requireRole(caller, 'architect')
+      const active = (caller.team.root.works ?? []).filter(work => work.endedAt === undefined)
+      const workIds = input.workId === undefined ? active.map(work => work.workId)
+        : [requireWork(caller.team, input.workId).workId]
+      return { team: caller.team, workIds }
+    })
+    for (const workId of workIds) await this.endWork(team, workId, 'stopped')
+    return { accepted: true as const, workIds, reason: input.reason }
+  }
+
+  private async endWork(team: Team, workId: string, stopReason: 'finished' | 'stopped' | 'archived'): Promise<void> {
+    const memberIds = [team.rootId, ...Object.values(team.members).map(member => member.childId)]
+    await this.store.withTeamLock(team.rootId, async tx => {
+      for (const id of memberIds) {
+        const snapshot = tx.read(SessionId(id))
+        if (!snapshot) continue
+        await tx.update(SessionId(id), previous => {
+          const state = requiredState(previous)
+          const listeners = state.listeners?.map(listener => listener.workId === workId && listener.status === 'active'
+            ? { ...listener, status: 'cancelled' as const, cancelledAt: Date.now() } : listener)
+          if (state.role !== 'architect') {
+            return { ...state, revision: state.revision + 1, ...(listeners ? { listeners } : {}) }
+          }
+          return {
+            ...state, revision: state.revision + 1,
+            ...(listeners ? { listeners } : {}),
+            works: state.works?.map(work => work.workId === workId && work.endedAt === undefined
+              ? { ...work, endedAt: Date.now(), stopReason } : work) ?? [],
+            recoveries: state.recoveries?.filter(item => item.workId !== workId) ?? [],
+          }
+        })
+      }
     })
     for (const question of this.questions.values()) {
       if (question.workId === workId) question.waiter.reject(new TeamError(`Team work ${workId} has ended`, 'ARCH_WORK_ENDED'))
     }
-    for (const id of [caller.team.rootId, ...Object.values(caller.team.members).map(member => member.childId)]) {
+    for (const id of memberIds) {
       const agent = this.ctx.agents.get(SessionId(id))
       if (!agent) continue
       for (const message of [...agent.inbox.nextTurn, ...agent.inbox.nextStep]) {
         const reference = readReference(message) ?? readRecovery(message)
-        if (reference?.rootId === caller.team.rootId && reference.workId === workId) agent.inbox.remove(message.id)
+        if (reference?.rootId === team.rootId && reference.workId === workId) agent.inbox.remove(message.id)
       }
     }
-    return { accepted: true as const, workId }
+  }
+
+  async stopArchivedWork(rootId: SessionId): Promise<string[]> {
+    const { stopped, memberIds } = await this.store.withTeamLock(rootId, async tx => {
+      const state = tx.read(rootId)
+      if (state?.role !== 'architect') return { stopped: [] as string[], memberIds: [rootId] }
+      const active = (state.works ?? []).filter(work => work.endedAt === undefined)
+      const memberIds = [rootId, ...Object.values(state.team.members).map(member => SessionId(member.childId))]
+      for (const id of memberIds) {
+        if (!tx.read(id)) continue
+        await tx.update(id, previous => {
+          const current = requiredState(previous)
+          const listeners = current.listeners?.map(listener => listener.status === 'active'
+            ? { ...listener, status: 'cancelled' as const, cancelledAt: Date.now() } : listener)
+          return { ...current, revision: current.revision + 1, ...(listeners ? { listeners } : {}) }
+        })
+      }
+      if (active.length === 0) return { stopped: [] as string[], memberIds }
+      await tx.update(rootId, previous => {
+        const current = requiredState(previous)
+        if (current.role !== 'architect') throw new TeamError('Missing architect state', 'ARCH_STATE_MISSING')
+        return { ...current, revision: current.revision + 1,
+          works: current.works?.map(work => work.endedAt === undefined
+            ? { ...work, endedAt: Date.now(), stopReason: 'archived' as const } : work) ?? [],
+          recoveries: [],
+        }
+      })
+      return { stopped: active.map(work => work.workId), memberIds }
+    })
+    for (const question of this.questions.values()) {
+      if (stopped.includes(question.workId)) question.waiter.reject(new TeamError('Team work stopped by archive', 'ARCH_WORK_ENDED'))
+    }
+    for (const id of memberIds) {
+      const agent = this.ctx.agents.get(SessionId(id))
+      if (!agent) continue
+      for (const message of [...agent.inbox.nextTurn, ...agent.inbox.nextStep]) {
+        const reference = readReference(message) ?? readRecovery(message)
+        if (reference?.rootId === rootId) agent.inbox.remove(message.id)
+      }
+    }
+    return stopped
   }
 
   async status(exec: ToolRunContext, workId?: string) {

@@ -13,7 +13,8 @@ export const specialistRoles = ['explorer', 'executor', 'reviewer'] as const
 export const deliveryKinds = ['document', 'code', 'review'] as const
 export const deliveryKindSchema = z.enum(deliveryKinds)
 export type DeliveryKind = z.infer<typeof deliveryKindSchema>
-const workSchema = z.strictObject({ workId: id, startedAt: z.int(), endedAt: z.int().optional() })
+const workSchema = z.strictObject({ workId: id, startedAt: z.int(), endedAt: z.int().optional(),
+  stopReason: z.enum(['finished', 'stopped', 'archived']).optional() })
 const interactionSchema = z.strictObject({
   interactionId: id, workId: id, senderSessionId: id, targetSessionId: id,
   kind: z.enum([...handoffKinds, 'delegate', 'question', 'result', 'failure', 'member_reply']),

@@ -41,6 +41,13 @@ export function installTeamTools(agent: Agent, role: Role, interactions: Interac
       output: { schema: { type: 'object', additionalProperties: false, properties: { accepted: { type: 'boolean', required: true }, workId: text } }, render: (_args, value) => json(value) },
       execute: ({ workId }, exec) => interactions.finish(exec, workId),
     }), defineTool({
+      name: 'team_stop', description: '当用户明确要求停止、取消或终止团队工作时，立即结束本次工作：写入终止状态、取消相关监听并停止推进。workId 省略时停止当前全部活动工作。',
+      parameters: { workId: optionalText, reason: text },
+      output: { schema: { type: 'object', additionalProperties: false, properties: {
+        accepted: { type: 'boolean', required: true }, workIds: { type: 'array', required: true, items: { type: 'string' } }, reason: text,
+      } }, render: (_args, value) => json(value) },
+      execute: (args, exec) => interactions.stop(exec, args),
+    }), defineTool({
       name: 'wait_for_user', description: '在当前会话向用户提出具体问题，登记待答请求，并结束当前 turn。',
       parameters: { question: text, workId: optionalText, parentInteractionId: optionalText },
       output: { schema: { type: 'object', additionalProperties: false, properties: { state: text, requestId: text, question: text } },

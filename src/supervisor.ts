@@ -67,8 +67,24 @@ export class Supervisor {
     }
     for (const id of this.roots) {
       signal.throwIfAborted()
-      try { await this.inspect(id) } catch (error) { if (!signal.aborted) this.ctx.logger.error(error) }
+      try {
+        if (await this.stopIfArchived(id)) continue
+        await this.inspect(id)
+      } catch (error) { if (!signal.aborted) this.ctx.logger.error(error) }
     }
+  }
+
+  private async stopIfArchived(rootId: SessionId): Promise<boolean> {
+    const archived = this.ctx.get('workspaceRegistry')?.archivedSessionIds
+    if (!archived || archived.length === 0) return false
+    const state = this.store.read(rootId)
+    if (state?.role !== 'architect') return false
+    const members = [rootId, ...Object.values(state.team.members).map(member => SessionId(member.childId))]
+    if (!members.some(id => archived.includes(id))) return false
+    const stopped = await this.interactions.stopArchivedWork(rootId)
+    this.roots.delete(rootId)
+    this.ctx.logger.info(`Arch-team stopped ${stopped.length} work(s) under archived Session ${rootId}`)
+    return true
   }
 
   private async inspect(rootId: SessionId): Promise<void> {

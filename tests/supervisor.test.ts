@@ -30,3 +30,20 @@ it('never recovers a delegate merely because the member stopped without reportin
 
   expect(triggeredListeners([{ snapshot: commander, events: [] }, { snapshot: executor, events: [] }], 'work')).toEqual([])
 })
+
+it('records how a work ended and stops waking cancelled listeners', () => {
+  const base = { schemaVersion: 1 as const, revision: 1, rootSessionId: 'architect' }
+  const architect = snapshotSchema.parse({ ...base, sessionId: 'architect', role: 'architect',
+    team: { state: 'ready', members: {
+      commander: { childId: 'commander', messageId: 'm' }, explorer: { childId: 'explorer', messageId: 'm' },
+      executor: { childId: 'executor', messageId: 'm' }, reviewer: { childId: 'reviewer', messageId: 'm' } } },
+    works: [{ workId: 'work', startedAt: 1, endedAt: 2, stopReason: 'stopped' }],
+    recoveries: [] })
+  const commander = snapshotSchema.parse({ ...base, sessionId: 'commander', role: 'commander',
+    listeners: [{ listenerId: 'closed', sessionId: 'commander', workId: 'work', interactionId: 'delegation',
+      peerSessionId: 'executor', until: 'member_outcome', registeredTurn: 2, registeredAfter: 1,
+      status: 'cancelled', cancelledAt: 2 }] })
+
+  expect(architect.role === 'architect' && architect.works?.[0]?.stopReason).toBe('stopped')
+  expect(triggeredListeners([{ snapshot: commander, events: [] }], 'work')).toEqual([])
+})
