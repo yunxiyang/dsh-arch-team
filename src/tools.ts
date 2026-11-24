@@ -17,7 +17,7 @@ export function installTeamTools(agent: Agent, role: Role, interactions: Interac
     tools.push(defineTool({
       name: 'team_handoff',
       description: role === 'architect'
-        ? '与指挥官异步交接。首次用 work，后续沿用 workId。可补充要求、提问或回复指定问题。'
+        ? '与指挥官异步交接。发起新工作用 kind=work，此时不要填 workId，插件会生成并返回一个；后续补充、追问或回复沿用返回的 workId。可补充要求、提问或回复指定问题。'
         : '向架构师异步提问、回复问题、报告交付或说明阻塞。沿用原 workId。',
       parameters: { kind: { ...text, enum: handoffKinds }, content: text, workId: optionalText,
         replyToInteractionId: optionalText, parentInteractionId: optionalText },
@@ -41,7 +41,7 @@ export function installTeamTools(agent: Agent, role: Role, interactions: Interac
       output: { schema: { type: 'object', additionalProperties: false, properties: { accepted: { type: 'boolean', required: true }, workId: text } }, render: (_args, value) => json(value) },
       execute: ({ workId }, exec) => interactions.finish(exec, workId),
     }), defineTool({
-      name: 'team_stop', description: '当用户明确要求停止、取消或终止团队工作时，立即结束本次工作：写入终止状态、取消相关监听并停止推进。workId 省略时停止当前全部活动工作。',
+      name: 'team_stop', description: '当用户明确要求停止、取消或终止团队工作时，立即结束本次工作：写入终止状态、取消相关监听并停止推进。workId 省略时停止当前全部活动工作。返回被停止的 workIds 和 reason，调用后向用户确认已经停止的内容。',
       parameters: { workId: optionalText, reason: text },
       output: { schema: { type: 'object', additionalProperties: false, properties: {
         accepted: { type: 'boolean', required: true }, workIds: { type: 'array', required: true, items: { type: 'string' } }, reason: text,

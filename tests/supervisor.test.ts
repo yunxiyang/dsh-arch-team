@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { triggeredListeners } from '../src/supervisor.ts'
+import { recoveryFor, triggeredListeners } from '../src/supervisor.ts'
 import { snapshotSchema } from '../src/state/schema.ts'
 
 it('only returns listeners that have been durably triggered', () => {
@@ -46,4 +46,17 @@ it('records how a work ended and stops waking cancelled listeners', () => {
 
   expect(architect.role === 'architect' && architect.works?.[0]?.stopReason).toBe('stopped')
   expect(triggeredListeners([{ snapshot: commander, events: [] }], 'work')).toEqual([])
+})
+
+it('addresses the recovery to the session that owns the waited interaction', () => {
+  // The commander creates the delegate, so that record lives in the commander
+  // session. The listener's own sessionId is the commander; peerSessionId is
+  // the member that produces the outcome.
+  const listener = { listenerId: 'l', sessionId: 'commander', workId: 'work', interactionId: 'delegate',
+    peerSessionId: 'explorer', until: 'member_outcome' as const, registeredTurn: 2, registeredAfter: 1, status: 'triggered' as const }
+  const recovery = recoveryFor(listener, 'Matched result', 3)
+
+  expect(recovery.ownerSessionId).toBe('commander')
+  expect(recovery.targetSessionId).toBe('commander')
+  expect(recovery.interactionId).toBe('delegate')
 })

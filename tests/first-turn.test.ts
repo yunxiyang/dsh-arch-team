@@ -1,11 +1,13 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
-import Loader from '@deepseek-ai/cordis-plugin-loader'
+import Loader, { type EntryOptions } from '@deepseek-ai/cordis-plugin-loader'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
-import AgentPresets from '@deepseek-ai/dsh-agent-preset-registry'
+import AgentPresets, { type PresetDefinition } from '@deepseek-ai/dsh-agent-preset-registry'
 import Team from '@deepseek-ai/dsh-agent-team'
 import { createUserMessage, LlmAdapter, ReasoningEffortId, ToolCallId, type GenerateOptions, type LlmResolvedModelInfo, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
@@ -69,10 +71,49 @@ afterEach(async () => {
   if (errors.length > 0) throw new AggregateError(errors, 'could not dispose arch-team host fixture')
 })
 
-async function boot(root: string, model = new TestModel(), supervisorIntervalMs?: number, pool = new MemoryMediaPool()) {
+const webBundle = new URL('../../deepseek-harness/packages/bundle/web-app/', import.meta.url)
+
+async function mountBundledPresets(ctx: Context, root: string) {
+  const baseBundle = new URL('../base/', webBundle)
+  const webRequire = createRequire(new URL('package.json', webBundle))
+  const baseRequire = createRequire(new URL('package.json', baseBundle))
+  const { loadOverlayPatches } = await import(pathToFileURL(webRequire.resolve('@deepseek-ai/dsh-app-boot')).href)
+  const readRows = (file: URL) => (loadOverlayPatches('arch-team test', fileURLToPath(file)) as { insert?: EntryOptions[] }[])
+    .flatMap(patch => patch.insert ?? [])
+  const bindRows = (rows: EntryOptions[], resolve: NodeRequire) => Promise.all(rows.map(async row => {
+    // Keep preset and host modules in Vitest's module graph so they share scope keys.
+    ctx.loader.builtins[row.name] = await import(resolve.resolve(row.name))
+    return { ...row, name: `cordis:${row.name}` }
+  }))
+  const hostIds = new Set([
+    'jobs', 'subprocess', 'sandbox', 'sandbox-policy', 'bash-sandbox', 'pwsh-sandbox', 'shell-env', 'skill', 'tool-working-directory',
+  ])
+  const hostRows = await bindRows(readRows(new URL('cordis.patch.yml', baseBundle)).filter(row => hostIds.has(row.id)), baseRequire)
+
+  const skillsDir = join(root, 'skills')
+  const fixtureSkill = join(skillsDir, 'report-format')
+  await mkdir(fixtureSkill, { recursive: true })
+  await writeFile(join(fixtureSkill, 'SKILL.md'), '---\nname: report-format\ndescription: Format a short report.\n---\nUse a short format.\n')
+  const declaredPresets = readRows(new URL('../cordis.patch.yml', import.meta.url))
+    .filter(row => row.name === '@deepseek-ai/dsh-agent-preset')
+  const configuredPresets = await Promise.all(declaredPresets.map(async row => {
+    const config = row.config as PresetDefinition
+    const plugins = (config.plugins as EntryOptions[]).map(plugin => plugin.id === 'skill-filesystem'
+      ? { ...plugin, config: { includeDefaultRoots: false, customSkillDirs: [skillsDir], watch: false } }
+      : plugin)
+    return { ...row, config: { ...config, plugins: await bindRows(plugins, webRequire) } }
+  }))
+  const presetRows = await bindRows(configuredPresets, webRequire)
+  await ctx.loader.root.update([...hostRows, ...presetRows])
+  await ctx.loader.await()
+}
+
+async function boot(root: string, { bundledPresets = false } = {}) {
+  const model = new TestModel()
+  const pool = new MemoryMediaPool()
   const ctx = new Context()
   cleanup.push(() => ctx.fiber.dispose())
-  await ctx.plugin(Loader)
+  await ctx.plugin(Loader, bundledPresets ? { baseUrl: webBundle.href } : {})
   await mountAgentLoopTestDependencies(ctx, { workingDirectory: true })
   await ctx.plugin(Storage)
   ctx.storage.backend.register('memory', new MemoryStorageBackend(pool))
@@ -90,7 +131,8 @@ async function boot(root: string, model = new TestModel(), supervisorIntervalMs?
   await ctx.plugin(Spawn, { providerName: 'spawn' })
   await ctx.plugin(Team)
   await ctx.plugin(AgentPresets, { default: presetId('architect') })
-  await ctx.plugin({
+  if (bundledPresets) await mountBundledPresets(ctx, root)
+  else await ctx.plugin({
     inject: ['agentPresets'],
     async * apply(child: Context) {
       for (const role of ['architect', ...memberRoles] as const) {
@@ -99,9 +141,52 @@ async function boot(root: string, model = new TestModel(), supervisorIntervalMs?
     },
   })
   ctx.llm.registerAdapter(['test'], model)
-  await ctx.plugin(ArchTeam, supervisorIntervalMs === undefined ? {} : { supervisorIntervalMs })
+  await ctx.plugin(ArchTeam, {})
   return { ctx, model, pool }
 }
+
+it('initializes all bundled member presets without a model request on their ready input', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'arch-team-tools-'))
+  cleanup.push(() => rm(root, { recursive: true, force: true }))
+  const { ctx, model, pool } = await boot(root, { bundledPresets: true })
+  const errors: unknown[] = []
+  ctx.on('agent/error', ({ error }) => { errors.push(error) })
+  const createdTools = new Map<string, string[]>()
+  ctx.on('agent/created', ({ agent }) => {
+    createdTools.set(agent.id, ctx.tools.definitions(agent).map(tool => tool.name).sort())
+  })
+  const id = SessionId('tools-architect')
+  const handle = await ctx.agents.create({ sessionId: id, meta: { cwd: root, agentPreset: presetId('architect') },
+    agentOptions: { provider: 'test', model: 'test' },
+    setup: async agentCtx => { await ctx.agentPresets.mount(agentCtx, presetId('architect')) } })
+  cleanup.push(() => handle.dispose())
+  handle.agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Hello' }] }))
+  await handle.agent.whenIdle()
+  expect(errors).toEqual([])
+  expect(storedState(pool, id)).toMatchObject({ team: { state: 'ready' } })
+  expect(model.requests).toHaveLength(1)
+  expect(handle.agent.session.snapshotEvents()).toContainEqual(expect.objectContaining({
+    type: 'assistant/message',
+    data: expect.objectContaining({ message: expect.objectContaining({ content: [{ type: 'text', text: 'Hello.' }] }) }),
+  }))
+  const general = ['read', 'write', 'edit', 'glob', 'grep', 'skill', 'working_directory', process.platform === 'win32' ? 'pwsh' : 'bash']
+  expect(createdTools.get(id)).toEqual(expect.arrayContaining(['team_handoff', 'team_status']))
+  expect(createdTools.get(id)?.filter(name => general.includes(name))).toEqual([])
+  const children = await ctx.subagents.listDescendants(id)
+  expect(children.map(member => member.path)).toEqual(memberRoles)
+  for (const member of children) {
+    const names = createdTools.get(member.id)
+    if (member.path === 'commander') {
+      expect(names).toEqual(expect.arrayContaining(['delegate', 'team_status']))
+      expect(names?.filter(name => general.includes(name))).toEqual([])
+    } else {
+      expect(names).toEqual(expect.arrayContaining([...general, 'member_report', 'team_status']))
+    }
+    using observation = await ctx.sessionQuery.observeSession(member.id)
+    expect(observation.events.some(event => event.type === 'request/header')).toBe(false)
+  }
+}, 20_000)
+
 
 function storedState(pool: MemoryMediaPool, id: SessionId) {
   return pool.media.get('arch_team')?.tables.get('sessions')?.get(id)
@@ -144,7 +229,7 @@ it('initializes four fixed Session IDs before the first model request and reuses
 it('delivers a member question to a waiting commander and returns the answer in the original tool call', async () => {
   const root = await mkdtemp(join(tmpdir(), 'arch-team-flow-'))
   cleanup.push(() => rm(root, { recursive: true, force: true }))
-  const { ctx, model, pool } = await boot(root)
+  const { ctx, model, pool } = await boot(root, { bundledPresets: true })
   const errors: unknown[] = []
   const failedCalls: unknown[] = []
   const waitRegistered = Promise.withResolvers<void>()
@@ -223,6 +308,13 @@ it('delivers a member question to a waiting commander and returns the answer in 
     expect(observation.events.some(event => event.type === 'tool/result' && event.data.message.toolCallId === 'member-result')).toBe(true)
   }, { timeout: 2_000 })
   using observation = await ctx.sessionQuery.observeSession(explorer.id)
+  const firstRequest = observation.events.find(event => event.type === 'request/header')
+  expect(firstRequest?.data.header.tools?.map(tool => tool.name)).toEqual(
+    expect.arrayContaining(['read', 'grep', 'skill', 'member_report']),
+  )
+  const catalog = observation.events.find(event => event.type === 'user/message' && String(event.data.source.kind) === 'skill-catalog')
+  expect(catalog).toMatchObject({ data: { source: { entries: [{ name: 'report-format', description: 'Format a short report.' }] } } })
+  expect(catalog!.seq).toBeLessThan(firstRequest!.seq)
   const toolResults = observation.events.flatMap(event => event.type === 'tool/result' ? [event.data] : [])
   const answer = toolResults.find(event => event.message.toolCallId === 'question')
   expect(answer).toMatchObject({ message: { isError: false } })

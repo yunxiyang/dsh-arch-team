@@ -48,12 +48,9 @@ export async function apply(ctx: Context, config: { supervisorIntervalMs?: numbe
   ctx.on('agent/status', ({ agent, status }) => {
     if (status === 'idle' && disposers.has(agent)) supervisor.onIdle()
   })
-  ctx.on('agent/pre-step', async ({ agent, messages, signal }, next) => {
-    const role = roleForPreset(ctx.agentPresets.composedPreset(agent.ctx))
-    if (role === 'architect' && messages.some(message => message.source.kind === 'user')) {
-      await team.ensureTeam(agent, signal)
-      supervisor.track(agent.id)
-    } else if (role && role !== 'architect' && team.isInitializingMember(agent.id)) {
+  // Consume member readiness before preset hooks add model input.
+  ctx.on('agent/pre-step', async ({ agent, messages, step }, next) => {
+    if (step === 1 && team.isInitializingMember(agent.id)) {
       const inputs = messages.filter(message => String(message.source.kind) !== 'working-directory')
       const message = inputs[0]
       const block = message?.content[0]
@@ -61,6 +58,14 @@ export async function apply(ctx: Context, config: { supervisorIntervalMs?: numbe
         && block?.type === 'text' && block.text === readyMessage) {
         return { kind: 'enter', messages: [] }
       }
+    }
+    return next()
+  }, { prepend: true })
+  ctx.on('agent/pre-step', async ({ agent, messages, signal }, next) => {
+    const role = roleForPreset(ctx.agentPresets.composedPreset(agent.ctx))
+    if (role === 'architect' && messages.some(message => message.source.kind === 'user')) {
+      await team.ensureTeam(agent, signal)
+      supervisor.track(agent.id)
     }
     const prepared = await next()
     if (!role || prepared.kind !== 'enter') return prepared
