@@ -76,13 +76,14 @@ export async function apply(ctx: Context): Promise<void> {
     configure(agent)
   })
   // Consume member readiness before preset hooks add model input.
-  ctx.on('agent/pre-step', async ({ agent, messages, step }, next) => {
+  ctx.on('agent/pre-step', async ({ agent, messages, step, signal }, next) => {
     if (step === 1 && team.isInitializingMember(agent.id)) {
       const inputs = messages.filter(message => String(message.source.kind) !== 'working-directory')
       const message = inputs[0]
       const block = message?.content[0]
       if (inputs.length === 1 && message?.source.kind === 'user' && message.content.length === 1
         && block?.type === 'text' && block.text === readyMessage) {
+        if (team.initializingRole(agent.id) === 'commander') await team.initializeSpecialists(agent, signal)
         return { kind: 'enter', messages: [] }
       }
     }

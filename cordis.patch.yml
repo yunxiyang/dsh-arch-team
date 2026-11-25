@@ -1,3 +1,7 @@
+- id: subagent
+  config:
+    maxDepth: 2
+
 - insert:
     - id: arch-team
       name: dsh-arch-team

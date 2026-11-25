@@ -18,7 +18,7 @@ export const readyMessage = '成员会话已就绪。指挥官会通过分派把
 
 export class TeamService {
   private readonly initializing = new Map<SessionId, Promise<void>>()
-  private readonly starting = new Map<SessionId, { rootId: SessionId; role: MemberRole }>()
+  private readonly starting = new Map<SessionId, { rootId: SessionId; parentId: SessionId; role: MemberRole }>()
   private readonly verified = new WeakSet<Agent>()
 
   constructor(private readonly ctx: Context, private readonly store: StateStore) {}
@@ -31,18 +31,15 @@ export class TeamService {
     }
     if (!start) {
       const prior = this.store.read(agent.session)
-      const rootId = prior?.role === role ? SessionId(prior.rootSessionId) : parentId
+      const rootId = prior?.role === role ? SessionId(prior.rootSessionId) : this.rootIdFromParent(role, parentId)
       if (prior?.role === role && prior.rootSessionId === rootId) return
-      // A cold continuation restores the child after this plugin's factory
-      // registers, so no `starting` entry exists. Its role and parent are both
-      // explicit on the resumed Session header.
       await this.store.withTeamLock(rootId, tx => tx.update(agent.session, current => current === null
         ? { schemaVersion: 1, revision: 1, rootSessionId: rootId, sessionId: agent.id, role }
         : current.role === role && current.rootSessionId === rootId ? current
           : (() => { throw new Error(`Session ${agent.id}: inconsistent ${role} identity`) })()))
       return
     }
-    if (start.role !== role || start.rootId !== parentId) throw new Error(`Session ${agent.id}: incorrect parent or preset`)
+    if (start.role !== role || start.parentId !== parentId) throw new Error(`Session ${agent.id}: incorrect parent or preset`)
     const prior = this.store.read(agent.session)
     if (prior?.role === role && prior.rootSessionId === start.rootId) return
     await this.store.withTeamLock(start.rootId, tx => tx.update(agent.session, () => ({
@@ -54,16 +51,34 @@ export class TeamService {
     return this.starting.has(id)
   }
 
+  initializingRole(id: SessionId): MemberRole | undefined {
+    return this.starting.get(id)?.role
+  }
+
+  async initializeSpecialists(commander: Agent, signal: AbortSignal): Promise<void> {
+    const rootId = this.rootIdOf(commander)
+    const root = this.ctx.agents.get(rootId)
+    if (!root) throw new Error(`Session ${rootId}: architect is not live`)
+    for (const role of ['explorer', 'executor', 'reviewer'] as const) {
+      signal.throwIfAborted()
+      await this.ensureMember(root, role, signal, commander)
+    }
+  }
+
   async read(id: SessionId): Promise<Snapshot | null> {
     const live = this.ctx.agents.get(id)
     return live ? this.store.read(live.session) : this.store.readStored(id)
   }
 
   rootIdOf(agent: Agent): SessionId {
-    const { origin, parentSession } = agent.session.header
-    if (origin !== 'subagent') return agent.id
-    if (!parentSession) throw new Error(`Session ${agent.id}: missing team parent`)
-    return parentSession
+    const state = this.store.read(agent.session)
+    if (state) return SessionId(state.rootSessionId)
+    const parentId = agent.session.header.parentSession
+    if (agent.session.header.origin !== 'subagent' || parentId === undefined) return agent.id
+    const parent = this.ctx.agents.get(parentId)
+    const parentState = parent ? this.store.read(parent.session) : this.store.read(parentId)
+    if (parentState) return SessionId(parentState.rootSessionId)
+    return parentId
   }
 
   async contextOf(agent: Agent): Promise<{ role: Role; rootId: SessionId; root: ArchitectSnapshot; members: ReadyTeam['members'] }> {
@@ -75,9 +90,11 @@ export class TeamService {
     const rootId = SessionId(state.rootSessionId)
     const root = state.role === 'architect' ? state : await this.read(rootId)
     if (root?.role !== 'architect') throw new Error(`Session ${agent.id}: team root is not architect`)
+    const expectedParent = state.role === 'architect' ? undefined : this.expectedParent(rootId, state.role)
     if (root.team.state !== 'ready'
       || this.ctx.subagents.rootOf(agent).id !== rootId
-      || (state.role !== 'architect' && root.team.members[state.role].childId !== agent.id)) {
+      || (state.role !== 'architect' && root.team.members[state.role].childId !== agent.id)
+      || (expectedParent !== undefined && agent.session.header.parentSession !== expectedParent)) {
       throw new Error(`Session ${agent.id}: fixed team membership could not be confirmed`)
     }
     return { role: state.role, rootId, root, members: root.team.members }
@@ -125,7 +142,8 @@ export class TeamService {
       for (const role of memberRoles) await this.verifyMember(root, role, team.members[role], signal)
       return
     }
-    for (const role of memberRoles) {
+    await this.ensureMember(root, 'commander', signal)
+    for (const role of ['explorer', 'executor', 'reviewer'] as const) {
       signal.throwIfAborted()
       await this.ensureMember(root, role, signal)
     }
@@ -142,7 +160,7 @@ export class TeamService {
     return { childId: member.childId, messageId: member.messageId }
   }
 
-  private async ensureMember(root: Agent, role: MemberRole, signal: AbortSignal): Promise<void> {
+  private async ensureMember(root: Agent, role: MemberRole, signal: AbortSignal, parentAgent?: Agent): Promise<void> {
     const rootState = this.rootSnapshot(root)
     const existing = rootState.team.members[role]
     if (existing && 'messageId' in existing) {
@@ -151,6 +169,8 @@ export class TeamService {
     }
     const childId = SessionId(existing?.childId ?? `session-${randomUUID()}`)
     if (!existing) await this.saveMember(root, role, { childId })
+    const parent = role === 'commander' ? root : parentAgent
+    if (!parent) throw new Error(`Session ${root.id}: ${role} must be initialized during the commander turn`)
     const matching = await this.findMember(root, role, childId, signal)
     const persisted = await this.ctx.sessionPersistence.stat(childId, { signal })
     if (matching !== (persisted !== undefined)) {
@@ -167,10 +187,10 @@ export class TeamService {
       }
       messageId = initial.data.inserted[0]!.id
     } else {
-      this.starting.set(childId, { rootId: root.id, role })
+      this.starting.set(childId, { rootId: root.id, parentId: parent.id, role })
       try {
         const activation = await this.ctx.subagents.startActivation({
-          provider: 'spawn', childId, name: role, label: role, agentPreset: presetId(role), parent: root,
+          provider: 'spawn', childId, name: role, label: role, agentPreset: presetId(role), parent,
           delivery: 'caller', prompt: [{ type: 'text', text: readyMessage }], signal,
         })
         const result = await activation.result
@@ -188,11 +208,13 @@ export class TeamService {
 
   private async findMember(root: Agent, role: MemberRole, childId: SessionId, signal: AbortSignal): Promise<boolean> {
     const descendants = await this.ctx.subagents.listDescendants(root.id, signal)
-    const matches = descendants.filter(row => row.id === childId || (row.parentId === root.id && row.path === role))
+    const parentId = this.expectedParent(root.id, role)
+    const path = role === 'commander' ? role : `commander/${role}`
+    const matches = descendants.filter(row => row.id === childId || (row.parentId === parentId && row.path === path))
     if (matches.length === 0) return false
     const [candidate] = matches
     if (matches.length !== 1 || candidate?.kind !== 'child' || candidate.mode !== 'continuable'
-      || candidate.parentId !== root.id || candidate.id !== childId || candidate.name !== role) {
+      || candidate.parentId !== parentId || candidate.id !== childId || candidate.name !== role) {
       throw new Error(`Session ${root.id}: inconsistent ${role} member ${childId}`)
     }
     return true
@@ -203,7 +225,7 @@ export class TeamService {
     if (!await this.findMember(root, role, childId, signal)) throw new Error(`Session ${root.id}: missing ${role} catalog entry ${childId}`)
     const stored = await this.store.readStored(childId)
     using observation = await this.ctx.sessionQuery.observeSession(childId, { signal })
-    if (stored?.rootSessionId !== root.id || stored.role !== role || observation.header.parentSession !== root.id
+    if (stored?.rootSessionId !== root.id || stored.role !== role || observation.header.parentSession !== this.expectedParent(root.id, role)
       || observation.projections?.values.agentPreset !== presetId(role)
       || !observation.events.some(event => event.type === 'agent/inbox/spliced'
         && event.data.inserted.some(message => message.id === member.messageId))) {
@@ -221,6 +243,23 @@ export class TeamService {
         team: { ...previous.team, members: { ...previous.team.members, [role]: member } },
       }
     }))
+  }
+
+  private expectedParent(rootId: SessionId, role: MemberRole): SessionId {
+    if (role === 'commander') return rootId
+    const root = this.store.read(rootId)
+    if (root?.role !== 'architect') throw new Error(`Team root ${rootId}: missing architect state`)
+    const commander = root.team.members.commander
+    if (!commander?.childId) throw new Error(`Team root ${rootId}: missing commander parent`)
+    return SessionId(commander.childId)
+  }
+
+  private rootIdFromParent(role: MemberRole, parentId: SessionId): SessionId {
+    if (role === 'commander') return parentId
+    const parent = this.ctx.agents.get(parentId)
+    const state = parent ? this.store.read(parent.session) : this.store.read(parentId)
+    if (state?.role !== 'commander') throw new Error(`Session ${parentId}: specialist parent is not commander`)
+    return SessionId(state.rootSessionId)
   }
 
 }
