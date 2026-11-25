@@ -1,13 +1,16 @@
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import { HarnessError } from '@deepseek-ai/dsh-llm'
-import { SessionId, type UserMessage } from '@deepseek-ai/dsh-session'
+import { SessionId, type Session, type UserMessage } from '@deepseek-ai/dsh-session'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { DeliveryKind, Interaction, Listener, Snapshot, UserRequest } from './state/schema.ts'
+import { USER_PEER_KEY } from './state/schema.ts'
+import { credit, debit, unsettled } from './state/ledger.ts'
 import type { StateStore } from './state/store.ts'
 import type { TeamService } from './team.ts'
-import { readRecovery, readReference, readyWaitResults, receivedMessageIds, renderInteraction, TeamDeliveryReceiptError, Transport } from './transport.ts'
+import { readLedger, readLedgerRelay, readRecovery, readReference, readyWaitResults, receivedMessageIds, relayAsRecovery,
+  renderInteraction, TeamDeliveryReceiptError, Transport } from './transport.ts'
 
 type Team = Awaited<ReturnType<TeamService['contextOf']>>
 type Handoff = 'work' | 'supplement' | 'ask' | 'reply' | 'report' | 'blocked'
@@ -69,7 +72,6 @@ export class Interactions {
       }
       return draft
     })
-    await this.triggerListeners(exec, receipt.workId, receipt.interactionId)
     return receipt
   }
 
@@ -81,7 +83,6 @@ export class Interactions {
       return { workId, kind: 'delegate', delivery: input.delivery, targetSessionId: caller.team.members[input.target].childId,
         content: input.work, parentInteractionId: input.parentInteractionId }
     })
-    await this.triggerListeners(exec, receipt.workId, receipt.interactionId)
     return receipt
   }
 
@@ -107,7 +108,6 @@ export class Interactions {
         if (waiter) this.questions.set(questionId, { workId: work.workId, waiter })
         return { workId: work.workId, kind: input.kind, targetSessionId, content: input.content, parentInteractionId: original.interactionId }
       }, questionId)
-      await this.triggerListeners(exec, receipt.workId, receipt.interactionId)
       if (!waiter) return { accepted: true as const, reportInteractionId: receipt.interactionId }
       exec.signal.throwIfAborted()
       return await waiter.promise
@@ -126,14 +126,26 @@ export class Interactions {
       this.assertOutstanding(caller, question.interactionId)
       const record = this.build(caller, { workId: question.workId, targetSessionId: question.senderSessionId,
         kind: 'member_reply', content: input.content, replyToInteractionId: question.interactionId }, randomUUID(), 'recorded')
-      await tx.update(caller.agent.session, state => this.append(requiredState(state), record))
-      return { record, active: work.endedAt === undefined }
+      // Accounting point 5 (§6.5.2): commander → member `member_reply`.
+      await this.appendWithDebit(tx, caller.agent.session, record, record.targetSessionId)
+      return { agent: caller.agent, rootId: caller.team.rootId, record, active: work.endedAt === undefined }
     })
     if (value.active) {
       const question = this.questions.get(input.interactionId)
       if (question) question.waiter.resolve({ questionInteractionId: input.interactionId, content: input.content })
     }
-    await this.triggerListeners(exec, value.record.workId, value.record.interactionId)
+    try {
+      const messageId = await this.transport.send(value.agent, value.rootId, value.record, exec.signal)
+      await this.recordDelivery(value.agent, value.rootId, value.record.interactionId, { deliveryState: 'accepted', messageId })
+    } catch (cause) {
+      const failure = cause instanceof Error ? cause.message : String(cause)
+      const unknown = cause instanceof TeamDeliveryReceiptError
+      await this.recordDelivery(value.agent, value.rootId, value.record.interactionId, {
+        deliveryState: unknown ? 'unknown' : 'failed', error: failure,
+      })
+      throw new TeamError(`Interaction ${value.record.interactionId}: ${failure}`,
+        unknown ? 'ARCH_DELIVERY_UNCONFIRMED' : 'ARCH_DELIVERY_FAILED', { cause })
+    }
     return { accepted: true as const, interactionId: value.record.interactionId }
   }
 
@@ -184,12 +196,35 @@ export class Interactions {
         ...(input.parentInteractionId !== undefined ? { parentInteractionId: input.parentInteractionId } : {}) }
       await tx.update(caller.agent.session, state => {
         if (state?.role !== 'architect') throw new TeamError('Missing architect state', 'ARCH_STATE_MISSING')
-        return { ...state, revision: state.revision + 1, userRequests: [...state.userRequests ?? [], request],
+        // Carrier interaction (design §6.5.2 "必须补齐的载体"): accounting point 6
+        // needs a real interaction to hang off, so the architect → user send now
+        // records one. `workId` falls back to the requestId when no work is named.
+        //
+        // NEW CONVENTION — do not "fix" this into a fresh randomUUID(): the carrier
+        // deliberately reuses `request.requestId` as its `interactionId`. The user
+        // request and the outbound user-facing interaction are the same logical
+        // event, so one identifier keeps `userRequests[]`, the `user_request`
+        // listener (`interactionId: request.requestId`, below) and this carrier in
+        // agreement. `recordUserReply` looks the request up by that same id.
+        const carrier = this.build(caller, {
+          workId: input.workId ?? request.requestId,
+          targetSessionId: USER_PEER_KEY,
+          kind: 'ask',
+          content: input.question,
+          ...(input.parentInteractionId !== undefined ? { parentInteractionId: input.parentInteractionId } : {}),
+        }, request.requestId, 'recorded')
+        const appended = this.append(state, carrier)
+        // `append()` already advanced the revision; fold the user-request,
+        // listener and debit into that same single increment.
+        return { ...appended, userRequests: [...state.userRequests ?? [], request],
           listeners: [...state.listeners ?? [], {
             listenerId: randomUUID(), sessionId: caller.agent.id, workId: input.workId ?? request.requestId,
             interactionId: request.requestId, peerSessionId: caller.agent.id, until: 'user_request',
             registeredTurn: request.registeredTurn, registeredAfter: Date.now(), status: 'active',
-          }] }
+          }],
+          // Accounting point 6: architect −1 on the user cell. The user node
+          // cannot hold a ledger (J5), so its mirror stays architect-local.
+          balance: debit(appended.balance, USER_PEER_KEY) }
       })
       return request
     })
@@ -214,7 +249,12 @@ export class Interactions {
       await tx.update(caller.agent.session, state => {
         if (state?.role !== 'architect') throw new TeamError('Missing architect state', 'ARCH_STATE_MISSING')
         const userRequests = state.userRequests?.map(item => item.requestId === input.requestId ? { ...item, answer: input.answer, userMessageId } : item) ?? []
-        return { ...state, revision: state.revision + 1, userRequests, listeners: (state.listeners ?? []).map(listener =>
+        // Accounting point 7: the user → architect receive is architect +1,
+        // cancelling the −1 written by `requestUser`. Both halves live on the
+        // architect cell, so one record shows the whole user-side conversation.
+        return { ...state, revision: state.revision + 1, userRequests,
+          balance: credit(state.balance, USER_PEER_KEY),
+          listeners: (state.listeners ?? []).map(listener =>
           listener.until === 'user_request' && listener.interactionId === input.requestId && listener.status === 'active'
             ? { ...listener, status: 'triggered' as const, triggerReason: `Matched user reply ${userMessageId}`,
               triggeredAt: Date.now(), messageId: userMessageId, consumedAt: Date.now() }
@@ -269,6 +309,12 @@ export class Interactions {
         })
       }
     })
+    // J6 invariant check (§6.5.5). Closing a work ends one interaction unit, so
+    // every cell must be zero by then. A non-zero cell means the invariant was
+    // broken; we record the exception and leave the debt in place so the
+    // Supervisor's net-balance patrol reports it to the DEBTOR — not to the
+    // architect who merely triggered the check.
+    await this.recordUnsettledOnClose(team.rootId, workId, stopReason)
     for (const question of this.questions.values()) {
       if (question.workId === workId) question.waiter.reject(new TeamError(`Team work ${workId} has ended`, 'ARCH_WORK_ENDED'))
     }
@@ -279,6 +325,49 @@ export class Interactions {
         const reference = readReference(message) ?? readRecovery(message)
         if (reference?.rootId === team.rootId && reference.workId === workId) agent.inbox.remove(message.id)
       }
+    }
+  }
+
+  /**
+   * J6: on work close, verify every node's cells are zero (§6.5.5). A non-zero
+   * cell means the ledger invariant was broken. We do not silently zero it —
+   * that would be a false settle — we log the exception so the debt survives
+   * into the Supervisor's net-balance patrol.
+   *
+   * **DERIVED, not literal.** The spec's literal wording is "record the exception
+   * and wake" (§6.5.5). This implementation records but does NOT wake, because the
+   * wake channel is already owned by the net-balance patrol. The full reason
+   * chain, so a later reader can revisit the choice:
+   *
+   * 1. The debt is not lost: the non-zero cell stays in the record, so the
+   *    patrol's `selectDebts` selects the very same cell.
+   * 2. That patrol calls `wakeDebt()` on it (`supervisor.ts:163-177`), so the
+   *    debtor IS woken — the trigger merely moves from "work close" to "next
+   *    patrol pass".
+   * 3. Waking here as well would double-deliver: the two channels are different
+   *    (`noticeLedger` from here vs. the patrol's own) and carry no shared
+   *    dedupe key, so the same debt could produce two notices.
+   * 4. J3 already splits detection from delivery (detect vs. the single wake
+   *    channel), and this follows that split.
+   *
+   * ⚠️ **Precondition that delays the wake**: `wakeDebt` is gated on
+   * `!isInLoop` (`supervisor.ts:170`). If the debtor is still in loop at the
+   * moment the work closes, the patrol will not wake it on that pass — the wake
+   * waits until the node stops. So "the debtor is still woken" holds, but not
+   * necessarily immediately: it is deferred, not dropped.
+   */
+  private async recordUnsettledOnClose(rootId: SessionId, workId: string, stopReason: string): Promise<void> {
+    const state = this.store.read(rootId)
+    if (state?.role !== 'architect') return
+    const ids = [rootId, ...Object.values(state.team.members).map(member => member.childId)]
+    for (const id of ids) {
+      const snapshot = this.store.read(SessionId(id))
+      if (!snapshot) continue
+      const cells = unsettled(snapshot.balance)
+      if (cells.length === 0) continue
+      this.ctx.logger.error(`arch-team ledger invariant broken on work ${workId} close (${stopReason}): `
+        + `Session ${id} has unsettled cells ${cells.map(cell => `${cell.peer}:${cell.amount}`).join(', ')}; `
+        + 'the debt is retained and will be reported to the debtor')
     }
   }
 
@@ -323,6 +412,15 @@ export class Interactions {
     return stopped
   }
 
+  private async ledgerSnapshot(tx: Parameters<Parameters<StateStore['withTeamLock']>[1]>[0], rootId: SessionId): Promise<Snapshot[]> {
+    const root = requiredState(tx.read(rootId))
+    if (root.role !== 'architect' || root.team.state !== 'ready') return [root]
+    return [root, ...Object.values(root.team.members).flatMap(member => {
+      const state = tx.read(SessionId(member.childId))
+      return state ? [state] : []
+    })]
+  }
+
   async status(exec: ToolRunContext, workId?: string) {
     const { value } = await this.locked(exec, async caller => {
       const rows = [...this.store.read(caller.agent.session)?.interactions ?? [], ...await this.peerRecords(caller)]
@@ -341,6 +439,7 @@ export class Interactions {
         })) : []
       return { works, interactions, members: Object.entries(caller.team.members).map(([role, member]) => ({
         role, sessionId: member.childId, status: this.ctx.agents.get(SessionId(member.childId))?.status ?? 'inactive',
+        live: this.ctx.agents.get(SessionId(member.childId)) !== undefined,
       })), userRequests,
       listeners: (this.store.read(caller.agent.session)?.listeners ?? []).filter(listener =>
         works.some(work => work.workId === listener.workId && work.endedAt === null)).map(listener => ({
@@ -353,8 +452,11 @@ export class Interactions {
   }
 
   async admit(agent: Agent, messages: UserMessage[]): Promise<UserMessage[]> {
-    if (!messages.some(message => readReference(message) || readRecovery(message) || message.source.kind === 'subagent-settled')) return messages
     const rootId = this.teams.rootIdOf(agent)
+    if (!messages.some(message => readLedger(message) || readLedgerRelay(message) || readRecovery(relayAsRecovery(rootId, message))
+      || message.content.some(block => block.type === 'text' && (block.text.startsWith('arch-team/v1 ')
+        || block.text.startsWith('arch-team/recovery/v2 ') || block.text.startsWith('arch-team/ledger/v1 ')))
+      || message.source.kind === 'subagent-settled')) return messages
     return this.store.withTeamLock(rootId, async tx => {
       const team = await this.teams.contextOf(agent)
       const state = requiredState(tx.read(agent.session))
@@ -366,7 +468,7 @@ export class Interactions {
         if (event.type !== 'agent/inbox/spliced') continue
         for (const input of event.data.inserted) {
           if (!seenMessages.has(input.id)) continue
-          const reference = readRecovery(input)
+          const reference = readRecovery(relayAsRecovery(rootId, input))
           const notice = team.root.recoveries?.find(notice => notice.recoveryId === reference?.recoveryId)
           if (notice) recoveryKeys.add(`${notice.interactionId}:${notice.targetTurn}:${notice.purpose}`)
         }
@@ -375,7 +477,35 @@ export class Interactions {
         const source = message.source
         if (source.kind === 'subagent-settled'
           && Object.values(team.members).some(member => member.childId === source.senderSessionId)) continue
-        const recovery = readRecovery(message)
+        const audit = readLedger(message) ?? readLedgerRelay(message)
+        if (audit) {
+          if ((source.kind === 'arch-team-ledger' && source.rootId !== rootId)
+            || (source.kind === 'agent-message' && source.senderSessionId !== rootId)) throw new TeamError('Cross-team audit notice', 'ARCH_BAD_REFERENCE')
+          if (seenMessages.has(message.id)) continue
+          const ledger = await this.ledgerSnapshot(tx, rootId)
+          const target = ledger.find(item => item.sessionId === audit.nodeId)
+          if (!target) throw new TeamError(`Unknown ledger node ${audit.nodeId}`, 'ARCH_BAD_REFERENCE')
+          if ((target.balance?.[audit.peer] ?? 0) !== audit.expected) continue
+          const already = state.notifications?.some(item => item.peer === audit.peer && item.expected === audit.expected
+            && item.state === 'delivered')
+          if (!already) await tx.update(agent.session, current => {
+            if (!current) throw new TeamError(`Missing state for ${agent.id}`, 'ARCH_STATE_MISSING')
+            return { ...current, revision: current.revision + 1,
+              notifications: current.notifications?.some(item => item.peer === audit.peer && item.expected === audit.expected
+                && item.state === 'delivered') ? current.notifications : [...current.notifications ?? [], {
+                notificationId: message.id, peer: audit.peer, expected: audit.expected, rootId, nodeId: audit.nodeId,
+                text: audit.text, state: 'pending' as const, type: message.source.kind === 'agent-message'
+                  ? 'agent-message' as const : 'user/message' as const }] }
+          })
+          accepted.push({ ...message, content: [{ type: 'text', text: [
+            '系统账本审计请求（仅供核对状态，不是用户消息）', `节点: ${audit.nodeId}`, `对端: ${audit.peer}`,
+            `账本格: ${audit.expected}`, '完成本次工作后，在你的消息末尾追加一行：',
+            `LEDGER_AUDIT_COMPLETE node=${audit.nodeId} peer=${audit.peer} expected=${audit.expected}`,
+            '', audit.text,
+          ].join('\n') }] })
+          continue
+        }
+        const recovery = readRecovery(relayAsRecovery(rootId, message))
         if (recovery) {
           const notice = team.root.recoveries?.find(notice => notice.recoveryId === recovery.recoveryId && notice.workId === recovery.workId)
           if (recovery.rootId !== rootId || notice?.targetSessionId !== agent.id || (notice.messageId && notice.messageId !== message.id)) {
@@ -387,12 +517,18 @@ export class Interactions {
           if (recoveryKeys.has(recoveryKey)) continue
           if (notice.purpose === 'deliver' && (state.received?.includes(original.interactionId) || waitResults.has(original.interactionId))) continue
           if (messages.some(input => readReference(input)?.interactionId === notice.interactionId)) continue
+          await tx.update(agent.session, () => ({ ...state, revision: state.revision + 1,
+            notifications: (state.notifications ?? []).filter(item => item.notificationId !== notice.recoveryId) }))
           recoveryKeys.add(recoveryKey)
           accepted.push({ ...message, content: [{ type: 'text', text:
             `Team recovery for workId: ${notice.workId}\nInteraction: ${notice.interactionId} (${original.kind})\n${notice.reason}\n\n${original.content}` }] })
           continue
         }
         const reference = readReference(message)
+          ?? (source.kind === 'agent-message' && message.content.length === 2 && message.content[1]?.type === 'text'
+            && message.content[1].text.startsWith('arch-team/v1 ')
+            ? readReference({ ...message, content: [{ type: 'text', text: 'Agent lead sent a message: ' }, message.content[1]] })
+            : undefined)
         if (!reference) { accepted.push(message); continue }
         if (reference.rootId !== rootId) throw new TeamError('Cross-team input', 'ARCH_BAD_REFERENCE')
         const record = await this.find(reference.senderId, reference.interactionId)
@@ -409,8 +545,31 @@ export class Interactions {
     })
   }
 
+  async consumeAdmitted(agent: Agent, records: readonly Interaction[]): Promise<void> {
+    if (records.length === 0) return
+    const rootId = this.teams.rootIdOf(agent)
+    await this.store.withTeamLock(rootId, tx => tx.update(agent.session, current => {
+      const found = requiredState(current)
+      let balance = found.balance
+      let received = found.received
+      let listeners = found.listeners
+      for (const record of records) {
+        balance = credit(balance, record.senderSessionId)
+        received = received?.includes(record.interactionId) ? received : [...received ?? [], record.interactionId]
+        listeners = listeners?.map(listener => listener.status === 'active'
+          && (listener.until === 'user_request' ? listener.interactionId === record.replyToInteractionId
+            : this.matches(listener, record, agent.id))
+          ? { ...listener, status: 'triggered' as const, triggerReason: `Matched ${record.kind} ${record.interactionId}`,
+            triggeredAt: Date.now(), ...(record.messageId === undefined ? {} : { messageId: record.messageId }) }
+          : listener)
+      }
+      return { ...found, revision: found.revision + 1, balance, received, listeners }
+    }))
+  }
+
   async observeInput(agent: Agent, message: UserMessage): Promise<void> {
-    if (message.source.kind !== 'agent-message' && message.source.kind !== 'arch-team-recovery') return
+    if (message.source.kind !== 'agent-message' && message.source.kind !== 'arch-team-recovery' && message.source.kind !== 'arch-team-ledger') return
+    const rootId = this.teams.rootIdOf(agent)
     const insertion = agent.session.snapshotEvents().flatMap(event => event.type === 'agent/inbox/spliced' ? event.data.inserted : [])
       .find(input => input.id === message.id)
     const reference = insertion && readReference(insertion)
@@ -419,14 +578,63 @@ export class Interactions {
       return
     }
     const recovered = insertion && readRecovery(insertion)
-    if (!recovered) return
+    if (!recovered) {
+      if (!insertion || !(readLedger(insertion) ?? readLedgerRelay(insertion))) return
+      return
+    }
     const root = await this.store.withTeamLock(recovered.rootId, () => this.teams.read(recovered.rootId))
     const notice = root?.role === 'architect' ? root.recoveries?.find(notice => notice.recoveryId === recovered.recoveryId) : undefined
     if (!notice || notice.targetSessionId !== agent.id) return
     const record = await this.store.withTeamLock(recovered.rootId, () => this.find(notice.ownerSessionId, notice.interactionId))
     if (record.targetSessionId === agent.id) {
       await this.observeReceipt(agent, recovered.rootId, record.interactionId, record.senderSessionId)
+      await this.store.withTeamLock(recovered.rootId, tx => tx.update(SessionId(recovered.rootId), current => {
+        if (!current || current.role !== 'architect') throw new TeamError(`Missing architect state ${recovered.rootId}`, 'ARCH_STATE_MISSING')
+        return { ...current, revision: current.revision + 1, recoveries: current.recoveries?.map(item =>
+          item.recoveryId === notice.recoveryId ? { ...item, handledAt: item.handledAt ?? Date.now() } : item) }
+      }))
     }
+  }
+
+  async claimAudit(agent: Agent, nodeId: string, peer: string, expected: number): Promise<void> {
+    const rootId = this.teams.rootIdOf(agent)
+    await this.store.withTeamLock(rootId, tx => tx.update(agent.session, current => {
+      if (!current) throw new TeamError(`Missing state for ${agent.id}`, 'ARCH_STATE_MISSING')
+      return { ...current, revision: current.revision + 1,
+        notifications: current.notifications?.map(item => item.nodeId === nodeId && item.peer === peer && item.expected === expected
+          ? { ...item, state: 'delivered' as const } : item) ?? [] }
+    }))
+  }
+
+  /** The handler lifts its placeholder event into this concrete Session. */
+  async ledgerRows(agent: Agent): Promise<{ received: string[]; notifications: Snapshot['notifications'] }> {
+    const rootId = this.teams.rootIdOf(agent)
+    return this.store.withTeamLock(rootId, async () => {
+      const state = requiredState(this.store.read(agent.session))
+      return { received: state.received ?? [], notifications: state.notifications ?? [] }
+    })
+  }
+
+  async acknowledgeAudit(agent: Agent): Promise<void> {
+    const rootId = this.teams.rootIdOf(agent)
+    await this.store.withTeamLock(rootId, async tx => {
+      const state = requiredState(tx.read(agent.session))
+      const pending = state.notifications ?? []
+      if (pending.length === 0) return
+      const latestTurn = this.ctx.agents.turnBoundaryOf(agent.session).lastTurn
+      const assistant = agent.session.snapshotEvents().flatMap(event => event.type === 'assistant/message'
+        && event.data.turn === latestTurn ? [event.data.message.content] : []).flat()
+      const text = assistant.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n')
+      const claimed = new Set([...text.matchAll(/LEDGER_AUDIT_COMPLETE node=(\S+) peer=(\S+) expected=(-?\d+)/g)]
+        .map(match => `${match[1]}|${match[2]}|${match[3]}`))
+      const completed = pending.filter(item => claimed.has(`${item.nodeId}|${item.peer}|${item.expected}`))
+      if (completed.length === 0) return
+      const notifications = pending.filter(item => !completed.includes(item))
+      const recoveryIds = new Set(completed.map(item => item.messageId ?? item.notificationId))
+      await tx.update(agent.session, () => ({ ...state, revision: state.revision + 1, notifications,
+        ...(state.role === 'architect' ? { recoveries: state.recoveries?.map(item => recoveryIds.has(item.recoveryId)
+          ? { ...item, handledAt: item.handledAt ?? Date.now() } : item) } : {}) }))
+    })
   }
 
   async observeWaitResult(agent: Agent, callId: string): Promise<void> {
@@ -445,17 +653,8 @@ export class Interactions {
   private async observeReceipt(agent: Agent, rootId: SessionId, id: string, senderId: string): Promise<void> {
     await this.store.withTeamLock(rootId, async tx => {
       if (this.ctx.agents.get(agent.id) !== agent) return
-      const state = requiredState(tx.read(agent.session))
-      if (state.received?.includes(id)) return
       const record = await this.find(senderId, id)
-      await tx.update(agent.session, () => ({ ...state, revision: state.revision + 1,
-        received: [...state.received ?? [], record.interactionId],
-        listeners: (state.listeners ?? []).map(listener => listener.status === 'active'
-          && (listener.until === 'user_request' ? listener.interactionId === record.replyToInteractionId
-            : this.matches(listener, record, agent.id))
-          ? { ...listener, status: 'triggered' as const, triggerReason: `Matched ${record.kind} ${record.interactionId}`,
-            triggeredAt: Date.now(), ...(record.messageId === undefined ? {} : { messageId: record.messageId }) }
-          : listener) }))
+      await this.consumeAdmitted(agent, [record])
     })
   }
 
@@ -465,36 +664,6 @@ export class Interactions {
   }
 
   hasQuestionWaiter(id: string): boolean { return this.questions.has(id) }
-
-  private async triggerListeners(exec: ToolRunContext, workId: string, interactionId: string): Promise<void> {
-    const agent = exec.agent
-    if (!agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
-    const rootId = this.teams.rootIdOf(agent)
-    await this.store.withTeamLock(rootId, async tx => {
-      const record = await this.findByInteraction(workId, interactionId)
-      const targetId = SessionId(record.targetSessionId)
-      const state = requiredState(tx.read(targetId))
-      if (state.role !== 'architect' && state.role !== 'commander') return
-      const matches = (state.listeners ?? []).filter(listener => listener.status === 'active' && this.matches(listener, record, record.targetSessionId))
-      if (matches.length === 0) return
-      if (matches.length > 1) throw new TeamError(`Multiple active listeners match ${record.interactionId}`, 'ARCH_LISTENER_CONFLICT')
-      const listener = matches[0]!
-      await tx.update(targetId, current => {
-        const found = requiredState(current)
-        return { ...found, revision: found.revision + 1, listeners: (found.listeners ?? []).map(item => item.listenerId === listener.listenerId
-          ? { ...item, status: 'triggered' as const, triggerReason: `Matched ${record.kind} ${record.interactionId}`,
-            triggeredAt: Date.now(), ...(record.messageId === undefined ? {} : { messageId: record.messageId }) } : item) }
-      })
-    })
-  }
-
-  private async findByInteraction(workId: string, interactionId: string): Promise<Interaction> {
-    for (const [, state] of this.store.entries()) {
-      const record = state.interactions?.find(item => item.workId === workId && item.interactionId === interactionId)
-      if (record) return record
-    }
-    throw new TeamError(`Unknown interaction ${interactionId}`, 'ARCH_BAD_REFERENCE')
-  }
 
   private currentTurn(agent: Agent): number {
     const turn = this.ctx.agents.turnBoundaryOf(agent.session)
@@ -516,33 +685,37 @@ export class Interactions {
   private async sendAfterCommit(exec: ToolRunContext, prepare: (caller: Caller) => Promise<Draft>, id = randomUUID()) {
     const { caller, value } = await this.locked(exec, async (caller, tx) => {
       const draft = await prepare(caller)
+      if (draft.targetSessionId === caller.agent.id) throw new TeamError('A team interaction must have a different target', 'ARCH_BAD_REFERENCE')
       const ended = caller.team.root.works?.some(work => work.workId === draft.workId && work.endedAt !== undefined) === true
       const record = this.build(caller, draft, id, ended ? 'recorded' : 'dispatching')
-      await tx.update(caller.agent.session, state => this.append(requiredState(state), record))
-      return record
+      // Accounting points 1–5 (§6.5.2): the send itself is the debit. Landing the
+      // debit in the same write as the interaction removes any window in which a
+      // recorded interaction exists without its ledger effect.
+      await this.appendWithDebit(tx, caller.agent.session, record, draft.targetSessionId)
+      return { record, team: caller.team, agent: caller.agent }
     })
-    const { agent, team } = caller
-    if (value.deliveryState === 'dispatching') {
+    const { agent, team } = value
+    const record = value.record
+    if (record.deliveryState === 'dispatching') {
       let messageId: string
       try {
-        const fresh = await this.store.withTeamLock(team.rootId, () => this.teams.contextOf(agent))
-        if (requireWork(fresh, value.workId, false).endedAt !== undefined) {
-          await this.recordDelivery(agent, team.rootId, value.interactionId, { deliveryState: 'recorded' })
-          return { workId: value.workId, interactionId: value.interactionId }
+        if (requireWork(team, record.workId, false).endedAt !== undefined) {
+          await this.recordDelivery(agent, team.rootId, record.interactionId, { deliveryState: 'recorded' })
+          return { workId: record.workId, interactionId: record.interactionId }
         }
-        messageId = await this.transport.send(agent, team.rootId, value, exec.signal)
+        messageId = await this.transport.send(agent, team.rootId, record, exec.signal)
       } catch (cause) {
         const failure = cause instanceof Error ? cause.message : String(cause)
         const unknown = cause instanceof TeamDeliveryReceiptError
-        await this.recordDelivery(agent, team.rootId, value.interactionId, {
+        await this.recordDelivery(agent, team.rootId, record.interactionId, {
           deliveryState: unknown ? 'unknown' : 'failed', error: failure,
         })
-        throw new TeamError(`Work ${value.workId}, interaction ${value.interactionId}: ${failure}`,
+        throw new TeamError(`Work ${record.workId}, interaction ${record.interactionId}: ${failure}`,
           unknown ? 'ARCH_DELIVERY_UNCONFIRMED' : 'ARCH_DELIVERY_FAILED', { cause })
       }
-      await this.recordDelivery(agent, team.rootId, value.interactionId, { deliveryState: 'accepted', messageId })
+      await this.recordDelivery(agent, team.rootId, record.interactionId, { deliveryState: 'accepted', messageId })
     }
-    return { workId: value.workId, interactionId: value.interactionId }
+    return { workId: record.workId, interactionId: record.interactionId }
   }
 
   private recordDelivery(agent: Agent, rootId: SessionId, id: string, patch: Partial<Interaction>) {
@@ -567,6 +740,46 @@ export class Interactions {
       return { ...state, ...update, works: [...state.works ?? [], { workId: record.workId, startedAt: record.createdAt }] }
     }
     return { ...state, ...update }
+  }
+
+  /**
+   * Append one interaction AND apply its ledger effect in the same write
+   * (§6.5.2 "same write" discipline). The sender is always the owning node, so a
+   * send is a debit.
+   *
+   * R1 landing point. The invariant this upholds is:
+   *
+   *   every `append` is accompanied by a `debit` inside the SAME `tx.update`
+   *   return object, so no path can append an interaction without accounting.
+   *
+   * This is deliberately NOT described as "the single choke point": `requestUser`
+   * calls `append` directly rather than routing through here (see the
+   * `requestUser` carrier block). That is still compliant — it inlines
+   * `balance: debit(...)` into the same `tx.update` result — so the guarantee
+   * holds by construction at both call sites rather than by there being only one
+   * call site.
+   *
+   * Atomicity scope: the owner's interaction and debit land in one record write.
+   * The receiver's credit and receipt are written separately when the receiver
+   * admits the interaction into model input. A crash between those writes leaves
+   * a visible debt, so the next patrol can report it instead of manufacturing a
+   * false settle.
+   *
+   * @param tx - the open team transaction.
+   * @param owner - the node the interaction is appended to (its `sessionId`).
+   * @param record - the interaction being recorded.
+   * @param peer - the counterparty cell to debit on the owner.
+   */
+  private async appendWithDebit(
+    tx: Parameters<Parameters<StateStore['withTeamLock']>[1]>[0],
+    owner: Session | SessionId,
+    record: Interaction,
+    peer: string,
+  ): Promise<void> {
+    await tx.update(owner, state => {
+      const appended = this.append(requiredState(state), record)
+      return { ...appended, balance: debit(appended.balance, peer) }
+    })
   }
 
   private async find(sessionId: string, interactionId: string | undefined): Promise<Interaction> {

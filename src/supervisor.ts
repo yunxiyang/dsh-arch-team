@@ -11,14 +11,6 @@ import { readRecovery, Transport } from './transport.ts'
 type Observation = { snapshot: Snapshot; events: readonly SessionEvent[] }
 export type ListenerWake = { targetId: string; listener: Listener; reason: string }
 
-export function recoveryFor(listener: Listener, reason: string, targetTurn: number): Recovery {
-  return {
-    recoveryId: randomUUID(), listenerId: listener.listenerId, workId: listener.workId, interactionId: listener.interactionId,
-    ownerSessionId: listener.sessionId, targetSessionId: listener.sessionId,
-    targetTurn, reason, purpose: 'deliver', createdAt: Date.now(),
-  }
-}
-
 export function triggeredListeners(views: readonly Observation[], workId: string): ListenerWake[] {
   return views.flatMap(view => view.snapshot.role === 'architect' ? [] : (view.snapshot.listeners ?? [])
     .filter(listener => listener.workId === workId && listener.status === 'triggered')
@@ -152,7 +144,11 @@ export class Supervisor {
       const active = state?.role === 'architect' && state.works?.some(work =>
         work.workId === listener.workId && work.endedAt === undefined)
       if (!active) return undefined
-      const record: Recovery = { ...recoveryFor(listener, reason, targetTurn ?? 0), targetSessionId: targetId }
+      const record: Recovery = {
+        recoveryId: randomUUID(), listenerId: listener.listenerId, workId: listener.workId, interactionId: listener.interactionId,
+        ownerSessionId: listener.peerSessionId, targetSessionId: targetId,
+        targetTurn: targetTurn ?? 0, reason, purpose: 'deliver', createdAt: Date.now(),
+      }
       await tx.update(root.session, current => {
         if (current?.role !== 'architect') throw new Error(`Missing architect state for ${rootId}`)
         return { ...current, revision: current.revision + 1, recoveries: [...current.recoveries ?? [], record] }

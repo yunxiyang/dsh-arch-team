@@ -31,12 +31,19 @@ export class TeamService {
     }
     if (!start) {
       const prior = this.store.read(agent.session)
-      if (prior?.role !== role || prior.rootSessionId !== parentId) {
-        throw new Error(`Session ${agent.id}: missing or inconsistent ${role} identity`)
-      }
+      if (prior?.role === role && prior.rootSessionId === parentId) return
+      // A cold continuation restores the child after this plugin's factory
+      // registers, so no `starting` entry exists. Its role and parent are both
+      // explicit on the resumed Session header.
+      await this.store.withTeamLock(parentId, tx => tx.update(agent.session, current => current === null
+        ? { schemaVersion: 1, revision: 1, rootSessionId: parentId, sessionId: agent.id, role }
+        : current.role === role && current.rootSessionId === parentId ? current
+          : (() => { throw new Error(`Session ${agent.id}: inconsistent ${role} identity`) })()))
       return
     }
     if (start.role !== role || start.rootId !== parentId) throw new Error(`Session ${agent.id}: incorrect parent or preset`)
+    const prior = this.store.read(agent.session)
+    if (prior?.role === role && prior.rootSessionId === parentId) return
     await this.store.withTeamLock(parentId, tx => tx.update(agent.session, () => ({
       schemaVersion: 1, revision: 1, rootSessionId: parentId, sessionId: agent.id, role,
     })))
@@ -85,6 +92,15 @@ export class TeamService {
     return initialized
   }
 
+  async installArchitect(agent: Agent, signal: AbortSignal): Promise<void> {
+    if (this.store.read(agent.session) !== null) return
+    await this.ctx.agentTeams.setEnabled(agent, true, signal)
+    await this.store.withTeamLock(agent.id, tx => tx.update(agent.session, () => ({
+      schemaVersion: 1, revision: 1, rootSessionId: agent.id, sessionId: agent.id,
+      role: 'architect', team: { state: 'initializing', members: {} },
+    })))
+  }
+
   private rootSnapshot(root: Agent): ArchitectSnapshot {
     const current = this.store.read(root.session)
     if (current?.role !== 'architect') throw new Error(`Session ${root.id}: missing arch-team root state`)
@@ -92,7 +108,7 @@ export class TeamService {
   }
 
   private async initialize(root: Agent, signal: AbortSignal): Promise<void> {
-    if (this.ctx.agentPresets.composedPreset(root.ctx) !== presetId('architect') || this.ctx.subagents.rootOf(root) !== root) {
+    if (this.ctx.subagents.rootOf(root) !== root) {
       throw new Error(`Session ${root.id}: arch-team requires the live architect root`)
     }
     if (this.store.read(root.session) === null) {

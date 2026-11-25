@@ -17,7 +17,7 @@ export function installTeamTools(agent: Agent, role: Role, interactions: Interac
     tools.push(defineTool({
       name: 'team_handoff',
       description: role === 'architect'
-        ? '与指挥官异步交接。发起新工作用 kind=work，此时不要填 workId，插件会生成并返回一个；后续补充、追问或回复沿用返回的 workId。可补充要求、提问或回复指定问题。'
+        ? '与指挥官异步交接。发起新工作用 kind=work，省略 workId，由插件生成并返回。后续补充、追问或回复沿用返回的 workId。'
         : '向架构师异步提问、回复问题、报告交付或说明阻塞。沿用原 workId。',
       parameters: { kind: { ...text, enum: handoffKinds }, content: text, workId: optionalText,
         replyToInteractionId: optionalText, parentInteractionId: optionalText },

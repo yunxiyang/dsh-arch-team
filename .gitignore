@@ -42,6 +42,9 @@ npm-debug.log*
 *.tgz
 .yalc/
 
+# Local analysis notes
+notes/
+
 # Editor and OS files
 .DS_Store
 Thumbs.db

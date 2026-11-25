@@ -13,21 +13,66 @@ const recoveryPrefix = 'arch-team/recovery/v2 '
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
     'arch-team-recovery': { kind: 'arch-team-recovery'; rootId: SessionId }
+    /**
+     * A self-contained net-balance notice (§6.5.3). Distinct from
+     * `arch-team-recovery` because it references no interaction and therefore
+     * must not enter the recovery-validation path in `admit()`.
+     */
+    'arch-team-ledger': { kind: 'arch-team-ledger'; rootId: SessionId }
   }
+}
+
+export const ledgerPrefix = 'arch-team/ledger/v2 '
+const noticePrefix = 'arch-team-notice/v1 '
+
+export function ledgerRequest(rootId: SessionId, nodeId: string, peer: string, expected: number, text: string) {
+  return {
+    source: { kind: 'arch-team-ledger' as const, rootId },
+    content: [
+      { type: 'text' as const, text: '系统账本通知: ' },
+      { type: 'text' as const, text: ledgerPrefix + JSON.stringify({ nodeId, peer, expected, text }) },
+    ],
+  }
+}
+
+export function readLedger(message: UserMessage): { nodeId: string; peer: string; expected: number; text: string } | undefined {
+  // Same-session delivery uses the custom source; subagent delivery wraps the
+  // content in an `agent-message` relay and carries no session payload.
+  if (message.source.kind !== 'arch-team-ledger' && message.source.kind !== 'agent-message') return undefined
+  const block = message.content.find(item => item.type === 'text' && item.text.startsWith(ledgerPrefix))
+  if (block?.type !== 'text') return undefined
+  if (!block.text.startsWith(ledgerPrefix)) return undefined
+  return z.strictObject({ nodeId: z.string(), peer: z.string(), expected: z.number().int(),
+    text: z.string() }).parse(JSON.parse(block.text.slice(ledgerPrefix.length)))
+}
+
+export function readLedgerRelay(message: UserMessage): { nodeId: string; peer: string; expected: number; text: string } | undefined {
+  if (message.source.kind !== 'agent-message') return undefined
+  const block = message.content.find(item => item.type === 'text' && item.text.startsWith(noticePrefix))
+  if (block?.type !== 'text') return undefined
+  return z.strictObject({ nodeId: z.string(), peer: z.string(), expected: z.number().int(),
+    text: z.string() }).parse(JSON.parse(block.text.slice(noticePrefix.length)))
 }
 
 export function readRecovery(message: UserMessage) {
   const source = message.source
   if (source.kind !== 'agent-message' && source.kind !== 'arch-team-recovery') return undefined
-  const block = message.content[source.kind === 'agent-message' ? 1 : 0]
+  const block = message.content.find(item => item.type === 'text' && item.text.startsWith(recoveryPrefix))
   if (block?.type !== 'text' || !block.text.startsWith(recoveryPrefix)) return undefined
   const raw = z.strictObject({ recoveryId: z.string(), workId: z.string(), listenerId: z.string() }).parse(JSON.parse(block.text.slice(recoveryPrefix.length)))
   return { ...raw, rootId: source.kind === 'agent-message' ? source.senderSessionId : source.rootId }
 }
 
+export function relayAsRecovery(rootId: SessionId, message: UserMessage): UserMessage {
+  if (message.source.kind !== 'agent-message') return message
+  const payload = message.content.find(item => item.type === 'text' && item.text.startsWith(recoveryPrefix))
+  if (payload?.type !== 'text') return message
+  return { ...message, source: { kind: 'arch-team-recovery', rootId }, content: [payload] }
+}
+
 export function readReference(message: UserMessage) {
   // DSH places its sender label ahead of the caller's content.
-  const block = message.content.length === 2 ? message.content[1] : undefined
+  const block = message.content.find(item => item.type === 'text' && item.text.startsWith(prefix))
   if (message.source.kind !== 'agent-message' || block?.type !== 'text' || !block.text.startsWith(prefix)) return undefined
   return { ...referenceSchema.parse(JSON.parse(block.text.slice(prefix.length))), senderId: message.source.senderSessionId }
 }
@@ -81,6 +126,49 @@ export class Transport {
     root.followup(message)
     await this.confirmReceipt(targetId, message.id)
     return message.id
+  }
+
+  /**
+   * Deliver a self-contained net-balance notice (§6.5.3).
+   *
+   * Unlike {@link recover}, this carries no `interactionId`: the ledger branch
+   * fires precisely when there is a debt rather than a message, so there is no
+   * interaction to re-deliver. `admit()` passes a plain user message through
+   * untouched, which is exactly what this notice is.
+   *
+   * @param root - the architect whose ledger is unbalanced.
+   * @param text - runtime facts only, already built by the ledger module.
+   * @param signal - cancellation for the delivery.
+   * @returns the delivered inbox message id.
+   */
+  async noticeLedger(root: Agent, targetId: SessionId, nodeId: string, peer: string, expected: number,
+    text: string, signal: AbortSignal): Promise<{ messageId: string; type: 'user/message' | 'agent-message' }> {
+    signal.throwIfAborted()
+    const message = createUserMessage(ledgerRequest(root.id, nodeId, peer, expected, text))
+    if (targetId === root.id) {
+      root.followup(message)
+      await this.confirmReceipt(targetId, message.id)
+      return { messageId: message.id, type: 'user/message' }
+    }
+    const messageId = await this.ctx.subagents.sendMessage(root, targetId, [
+      { type: 'text', text: '系统账本通知: ' },
+      { type: 'text', text: `${noticePrefix}${JSON.stringify({ nodeId, peer, expected, text })}` },
+    ], { signal })
+    await this.confirmReceipt(targetId, messageId)
+    return { messageId, type: 'agent-message' }
+  }
+
+  async deliverBusiness(root: Agent, targetId: SessionId, content: Parameters<Context['subagents']['sendMessage']>[2],
+    signal: AbortSignal): Promise<string> {
+    if (targetId === root.id) {
+      const message = createUserMessage({ content, source: { kind: 'user' } })
+      root.send(message, 'next-turn', true)
+      await this.confirmReceipt(targetId, message.id)
+      return message.id
+    }
+    const messageId = await this.ctx.subagents.sendMessage(root, targetId, content, { signal })
+    await this.confirmReceipt(targetId, messageId)
+    return messageId
   }
 
   async send(agent: Agent, rootId: string, interaction: Interaction, signal: AbortSignal): Promise<string> {
