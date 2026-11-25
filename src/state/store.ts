@@ -46,6 +46,16 @@ export class StateStore {
     return this.read(id)
   }
 
+  async create(session: Session | SessionId, build: (previous: null) => Snapshot): Promise<Snapshot> {
+    const sessionId = sessionIdOf(session)
+    const next = snapshotSchema.parse(build(null))
+    if (next.sessionId !== sessionId || next.rootSessionId !== next.sessionId) {
+      throw new Error(`Session ${sessionId}: invalid new arch-team root identity`)
+    }
+    await this.table.put(sessionId, next)
+    return next
+  }
+
   entries(): IterableIterator<[SessionId, Snapshot]> {
     return this.table.entries()
   }

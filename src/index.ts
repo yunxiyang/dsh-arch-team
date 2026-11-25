@@ -5,21 +5,16 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 import { StateStore } from './state/store.ts'
 import { TeamService, readyMessage } from './team.ts'
 import { installRole, roleForPreset } from './roles.ts'
-import { Interactions } from './interaction.ts'
+import { Interactions } from './interactions.ts'
 import { installTeamTools } from './tools.ts'
-import { Supervisor } from './supervisor.ts'
 
 export const name = 'arch-team'
 export const inject = ['agents', 'agentPresets', 'agentTeams', 'sessionPersistence', 'sessionProjections', 'sessionQuery', 'sessions', 'storageDomain', 'subagents', 'systemPrompt', 'tools']
 
-export async function apply(ctx: Context, config: { supervisorIntervalMs?: number } = {}): Promise<void> {
-  if (config.supervisorIntervalMs !== undefined && (!Number.isSafeInteger(config.supervisorIntervalMs) || config.supervisorIntervalMs < 1)) {
-    throw new Error('supervisorIntervalMs must be a positive integer')
-  }
+export async function apply(ctx: Context): Promise<void> {
   const store = await StateStore.open(ctx)
   const team = new TeamService(ctx, store)
   const interactions = new Interactions(ctx, store, team)
-  const supervisor = new Supervisor(ctx, store, interactions, config.supervisorIntervalMs)
   const disposers = new Map<Agent, () => void>()
   const selectedPresets = new WeakMap<Agent, string>()
   const observedPresets = new WeakMap<Agent, string | null>()
@@ -80,9 +75,6 @@ export async function apply(ctx: Context, config: { supervisorIntervalMs?: numbe
     observedPresets.set(agent, preset)
     configure(agent)
   })
-  ctx.on('agent/status', ({ agent, status }) => {
-    if (status === 'idle' && disposers.has(agent)) supervisor.onIdle()
-  })
   // Consume member readiness before preset hooks add model input.
   ctx.on('agent/pre-step', async ({ agent, messages, step }, next) => {
     if (step === 1 && team.isInitializingMember(agent.id)) {
@@ -121,28 +113,11 @@ export async function apply(ctx: Context, config: { supervisorIntervalMs?: numbe
     if (role === 'architect' && hasUserInput) {
       await team.installArchitect(agent, signal)
       await team.ensureTeam(agent, signal)
-      supervisor.track(agent.id)
     }
-    const prepared = await next()
-    if (!role || prepared.kind !== 'enter') return prepared
-    const admitted = await interactions.admit(agent, prepared.messages)
-    if (messages.length > 0 && admitted.length !== prepared.messages.length
-      && admitted.every(message => String(message.source.kind) === 'runtime-context')) {
-      return { ...prepared, messages: [] }
-    }
-    return { ...prepared, messages: admitted }
-  })
-  ctx.on('session/event', (session, event) => {
-    if (event.type !== 'user/message' && event.type !== 'tool/result') return
-    const agent = ctx.agents.get(session.id)
-    if (!agent || !disposers.has(agent)) return
-    const observe = event.type === 'user/message' ? () => interactions.observeInput(agent, event.data)
-      : () => interactions.observeWaitResult(agent, event.data.message.toolCallId)
-    queueMicrotask(() => { void observe().catch(error => ctx.logger.error(error)) })
+    return next()
   })
   ctx.effect(() => async () => {
     interactions.dispose()
-    await supervisor.dispose()
     await store.close()
     for (const dispose of disposers.values()) dispose()
     disposers.clear()
@@ -150,6 +125,5 @@ export async function apply(ctx: Context, config: { supervisorIntervalMs?: numbe
   const { agentPresetProjectionDefinition } = await import('@deepseek-ai/dsh-agent-preset-registry')
   presetProjection = await ctx.sessionProjections.register(agentPresetProjectionDefinition)
   for (const agent of ctx.agents.list()) configure(agent)
-  supervisor.start()
   ctx.logger.info('archTeam storage domain opened')
 }

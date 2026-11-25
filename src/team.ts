@@ -31,21 +31,22 @@ export class TeamService {
     }
     if (!start) {
       const prior = this.store.read(agent.session)
-      if (prior?.role === role && prior.rootSessionId === parentId) return
+      const rootId = prior?.role === role ? SessionId(prior.rootSessionId) : parentId
+      if (prior?.role === role && prior.rootSessionId === rootId) return
       // A cold continuation restores the child after this plugin's factory
       // registers, so no `starting` entry exists. Its role and parent are both
       // explicit on the resumed Session header.
-      await this.store.withTeamLock(parentId, tx => tx.update(agent.session, current => current === null
-        ? { schemaVersion: 1, revision: 1, rootSessionId: parentId, sessionId: agent.id, role }
-        : current.role === role && current.rootSessionId === parentId ? current
+      await this.store.withTeamLock(rootId, tx => tx.update(agent.session, current => current === null
+        ? { schemaVersion: 1, revision: 1, rootSessionId: rootId, sessionId: agent.id, role }
+        : current.role === role && current.rootSessionId === rootId ? current
           : (() => { throw new Error(`Session ${agent.id}: inconsistent ${role} identity`) })()))
       return
     }
     if (start.role !== role || start.rootId !== parentId) throw new Error(`Session ${agent.id}: incorrect parent or preset`)
     const prior = this.store.read(agent.session)
-    if (prior?.role === role && prior.rootSessionId === parentId) return
-    await this.store.withTeamLock(parentId, tx => tx.update(agent.session, () => ({
-      schemaVersion: 1, revision: 1, rootSessionId: parentId, sessionId: agent.id, role,
+    if (prior?.role === role && prior.rootSessionId === start.rootId) return
+    await this.store.withTeamLock(start.rootId, tx => tx.update(agent.session, () => ({
+      schemaVersion: 1, revision: 1, rootSessionId: start.rootId, sessionId: agent.id, role,
     })))
   }
 
@@ -73,7 +74,8 @@ export class TeamService {
     }
     const rootId = SessionId(state.rootSessionId)
     const root = state.role === 'architect' ? state : await this.read(rootId)
-    if (root?.role !== 'architect' || root.team.state !== 'ready'
+    if (root?.role !== 'architect') throw new Error(`Session ${agent.id}: team root is not architect`)
+    if (root.team.state !== 'ready'
       || this.ctx.subagents.rootOf(agent).id !== rootId
       || (state.role !== 'architect' && root.team.members[state.role].childId !== agent.id)) {
       throw new Error(`Session ${agent.id}: fixed team membership could not be confirmed`)
@@ -97,7 +99,7 @@ export class TeamService {
     await this.ctx.agentTeams.setEnabled(agent, true, signal)
     await this.store.withTeamLock(agent.id, tx => tx.update(agent.session, () => ({
       schemaVersion: 1, revision: 1, rootSessionId: agent.id, sessionId: agent.id,
-      role: 'architect', team: { state: 'initializing', members: {} },
+      role: 'architect', activeTask: false, team: { state: 'initializing', members: {} },
     })))
   }
 
@@ -115,7 +117,7 @@ export class TeamService {
       await this.ctx.agentTeams.setEnabled(root, true, signal)
       await this.store.withTeamLock(root.id, tx => tx.update(root.session, () => ({
         schemaVersion: 1, revision: 1, rootSessionId: root.id, sessionId: root.id,
-        role: 'architect', team: { state: 'initializing', members: {} },
+        role: 'architect', activeTask: false, team: { state: 'initializing', members: {} },
       })))
     }
     const team = this.rootSnapshot(root).team
@@ -220,4 +222,5 @@ export class TeamService {
       }
     }))
   }
+
 }

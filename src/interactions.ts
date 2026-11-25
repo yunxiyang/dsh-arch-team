@@ -1,0 +1,153 @@
+import type { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
+import { SessionId, type SessionId as SessionIdType } from '@deepseek-ai/dsh-session'
+import type { MemberRole } from './state/schema.ts'
+import type { StateStore } from './state/store.ts'
+import type { TeamService } from './team.ts'
+
+type Team = Awaited<ReturnType<TeamService['contextOf']>>
+type Handoff = 'work' | 'supplement' | 'ask' | 'reply' | 'report' | 'blocked'
+
+export class TeamError extends Error {
+  constructor(message: string, readonly code: string) { super(message); this.name = 'TeamError' }
+}
+
+export class Interactions {
+  private readonly questions = new Map<SessionIdType, PromiseWithResolvers<string>>()
+  private disposed = false
+
+  constructor(private readonly ctx: Context, private readonly store: StateStore, private readonly teams: TeamService) {}
+
+  async handoff(exec: ToolRunContext, input: { kind: Handoff; content: string }) {
+    if (!exec.agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
+    const team = await this.teams.contextOf(exec.agent)
+    const target = team.role === 'architect' ? team.members.commander.childId
+      : team.role === 'commander' ? team.rootId
+      : (() => { throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH') })()
+    if (team.role === 'architect') {
+      if (!['work', 'supplement', 'ask', 'reply'].includes(input.kind)) {
+        throw new TeamError(`architect cannot send ${input.kind}`, 'ARCH_ROLE_MISMATCH')
+      }
+      if (input.kind === 'work') await this.setActiveTask(team.rootId, true)
+    } else if (!['ask', 'reply', 'report', 'blocked'].includes(input.kind)) {
+      throw new TeamError(`commander cannot send ${input.kind}`, 'ARCH_ROLE_MISMATCH')
+    }
+    await this.sendText(exec.agent, SessionId(target), `Team ${input.kind}\n\n${input.content}`, exec.signal)
+    return { accepted: true as const }
+  }
+
+  async delegate(exec: ToolRunContext, input: { target: MemberRole; delivery: 'document' | 'code' | 'review'; work: string }) {
+    if (!exec.agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
+    const team = await this.teams.contextOf(exec.agent)
+    if (team.role !== 'commander') throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
+    if (input.target === 'commander') throw new TeamError('delegate target must be a specialist', 'ARCH_BAD_REFERENCE')
+    const target = SessionId(team.members[input.target].childId)
+    await this.sendText(exec.agent, target, [
+      'Team delegate',
+      '',
+      `交付类型：${input.delivery}`,
+      '',
+      input.work,
+      '',
+      '需要指挥官决定时使用 ask_commander；完成本次工作后使用 report_commander(kind=result) 交回，无法完成时使用 report_commander(kind=failure)。',
+    ].join('\n'), exec.signal)
+    return { accepted: true as const, target: input.target }
+  }
+
+  async askCommander(exec: ToolRunContext, input: { question: string }) {
+    if (!exec.agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
+    const team = await this.teams.contextOf(exec.agent)
+    if (!['explorer', 'executor', 'reviewer'].includes(team.role)) {
+      throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
+    }
+    const commanderId = SessionId(team.members.commander.childId)
+    if (this.questions.has(exec.agent.id)) throw new TeamError('A question is already waiting for commander', 'ARCH_BAD_REFERENCE')
+    const waiter = Promise.withResolvers<string>()
+    void waiter.promise.catch(() => undefined)
+    this.questions.set(exec.agent.id, waiter)
+    const abort = () => waiter.reject(new TeamError('Question cancelled', 'ARCH_STOPPED'))
+    exec.signal.addEventListener('abort', abort, { once: true })
+    try {
+      await this.sendText(exec.agent, commanderId, `Team question\n\n${input.question}`, exec.signal)
+      return { accepted: true as const, content: await waiter.promise }
+    } finally {
+      this.questions.delete(exec.agent.id)
+      exec.signal.removeEventListener('abort', abort)
+    }
+  }
+
+  async reportCommander(exec: ToolRunContext, input: { kind: 'result' | 'failure'; content: string }) {
+    if (!exec.agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
+    const team = await this.teams.contextOf(exec.agent)
+    if (!['explorer', 'executor', 'reviewer'].includes(team.role)) {
+      throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
+    }
+    const commanderId = SessionId(team.members.commander.childId)
+    await this.sendText(exec.agent, commanderId, `Team ${input.kind}\n\n${input.content}`, exec.signal)
+    return { accepted: true as const }
+  }
+
+  async replyToMember(exec: ToolRunContext, input: { target: MemberRole; content: string }) {
+    if (!exec.agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
+    const team = await this.teams.contextOf(exec.agent)
+    if (team.role !== 'commander') throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
+    if (input.target === 'commander') throw new TeamError('member_reply target must be a specialist', 'ARCH_BAD_REFERENCE')
+    const target = SessionId(team.members[input.target].childId)
+    const question = this.questions.get(target)
+    if (!question) throw new TeamError(`No waiting question from ${input.target}`, 'ARCH_BAD_REFERENCE')
+    this.questions.delete(target)
+    question.resolve(input.content)
+    return { accepted: true as const }
+  }
+
+  async waitFor(exec: ToolRunContext, input: { target: MemberRole }) {
+    if (!exec.agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
+    const team = await this.teams.contextOf(exec.agent)
+    if (team.role !== 'commander') throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
+    if (input.target === 'commander') throw new TeamError('wait_for target must be a specialist', 'ARCH_BAD_REFERENCE')
+    exec.concludeTurn()
+    return { state: 'waiting' as const }
+  }
+
+  async finish(exec: ToolRunContext): Promise<void> {
+    if (!exec.agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
+    const team = await this.teams.contextOf(exec.agent)
+    if (team.role !== 'architect') throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
+    if (team.root.activeTask !== true) throw new TeamError('No active task to finish', 'ARCH_WORK_NOT_FOUND')
+    await this.setActiveTask(team.rootId, false)
+  }
+
+  async stop(exec: ToolRunContext, reason: string) {
+    if (!exec.agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
+    const team = await this.teams.contextOf(exec.agent)
+    if (team.role !== 'architect') throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
+    if (team.root.activeTask !== true) throw new TeamError('No active task to stop', 'ARCH_WORK_NOT_FOUND')
+    await this.setActiveTask(team.rootId, false)
+    return { accepted: true as const, reason }
+  }
+
+  async status(exec: ToolRunContext) {
+    if (!exec.agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
+    const team = await this.teams.contextOf(exec.agent)
+    return { role: team.role, activeTask: team.root.activeTask === true }
+  }
+
+  dispose(): void {
+    this.disposed = true
+    for (const waiter of this.questions.values()) waiter.reject(new TeamError('Team interactions stopped', 'ARCH_STOPPED'))
+    this.questions.clear()
+  }
+
+  private async setActiveTask(rootId: SessionIdType, active: boolean): Promise<void> {
+    await this.store.withTeamLock(rootId, tx => tx.update(rootId, current => {
+      if (current?.role !== 'architect') throw new TeamError(`Missing architect state ${rootId}`, 'ARCH_STATE_MISSING')
+      return { ...current, revision: current.revision + 1, activeTask: active }
+    }))
+  }
+
+  private async sendText(agent: Agent, target: SessionIdType, text: string, signal: AbortSignal): Promise<void> {
+    if (this.disposed) throw new TeamError('Team interactions stopped', 'ARCH_STOPPED')
+    await this.ctx.subagents.sendMessage(agent, target, [{ type: 'text', text }], { signal })
+  }
+}
