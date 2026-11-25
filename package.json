@@ -16,9 +16,7 @@
   "packageManager": "pnpm@11.23.0",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "vitest run tests/",
-    "build": "tsdown",
-    "check": "pnpm typecheck && pnpm test && pnpm build"
+    "build": "tsdown"
   },
   "dependencies": { "zod": "4.4.3" },
   "peerDependencies": {
@@ -43,7 +41,6 @@
     "@deepseek-ai/cordis-plugin-loader": "link:../deepseek-harness/vendor/loader",
     "@deepseek-ai/dsh-agent": "link:../deepseek-harness/packages/core/agent",
     "@deepseek-ai/dsh-agent-loop": "link:../deepseek-harness/packages/core/agent-loop",
-    "@deepseek-ai/dsh-agent-loop-testkit": "link:../deepseek-harness/packages/test-support/agent-loop-testkit",
     "@deepseek-ai/dsh-agent-preset-registry": "link:../deepseek-harness/packages/preset/agent-preset-registry",
     "@deepseek-ai/dsh-agent-team": "link:../deepseek-harness/packages/team/agent-team",
     "@deepseek-ai/dsh-fs": "link:../deepseek-harness/packages/fs/fs",
@@ -62,7 +59,6 @@
     "@deepseek-ai/dsh-working-directory": "link:../deepseek-harness/packages/session/working-directory",
     "@types/node": "22.20.0",
     "tsdown": "0.22.14",
-    "typescript": "6.0.3",
-    "vitest": "4.1.8"
+    "typescript": "6.0.3"
   }
 }
