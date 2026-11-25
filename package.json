@@ -16,7 +16,8 @@
   "packageManager": "pnpm@11.23.0",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "tsdown"
+    "build": "tsdown",
+    "check": "pnpm typecheck && pnpm build"
   },
   "dependencies": { "zod": "4.4.3" },
   "peerDependencies": {
@@ -59,6 +60,7 @@
     "@deepseek-ai/dsh-working-directory": "link:../deepseek-harness/packages/session/working-directory",
     "@types/node": "22.20.0",
     "tsdown": "0.22.14",
-    "typescript": "6.0.3"
+    "typescript": "6.0.3",
+    "vitest": "4.1.8"
   }
 }
