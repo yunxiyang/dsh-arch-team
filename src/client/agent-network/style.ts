@@ -101,6 +101,11 @@ export const agentNetworkStyles = String.raw`
   border-color: #4f7cff6b;
   background: #4f7cff12;
 }
+.atnet-chip.atnet-chip-waiting-user {
+  color: #d48a14;
+  border-color: #d48a146b;
+  background: #d48a1412;
+}
 .atnet-toggle {
   cursor: pointer;
   font: inherit;

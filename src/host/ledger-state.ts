@@ -20,6 +20,7 @@ interface ConnectionHostFace {
 interface LedgerSnapshot {
   role: string
   activeTask: boolean
+  waitingUser: boolean
   total: number
   entries: {
     node: LedgerNode
@@ -93,6 +94,7 @@ async function snapshotOf(
   return {
     role: state.role,
     activeTask: root.activeTask === true,
+    waitingUser: root.waitingUser === true,
     total: ledger.total(rootId),
     entries: ledger.entries(rootId),
     agents,

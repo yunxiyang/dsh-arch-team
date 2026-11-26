@@ -137,6 +137,7 @@ function liveStateOf(value: unknown): AgentNetworkLiveState | null {
   }
   return {
     activeTask: state.activeTask === true,
+    waitingUser: state.waitingUser === true,
     entries,
     agents: normalizedAgents,
   }
@@ -318,7 +319,11 @@ export function AgentNetworkCard({
         <span className="atnet-chip">{forest?.nodes.length ?? 0} 个 Agent</span>
         <span className={'atnet-chip' + (running > 0 ? ' atnet-chip-on' : '')}>{running} 个运行中</span>
         {totalTokens > 0 ? <span className="atnet-chip">上下文合计 {compactNumber(totalTokens)}</span> : null}
-        {forest?.activeTask === true ? <span className="atnet-chip atnet-chip-working">working</span> : null}
+        {forest?.waitingUser === true
+          ? <span className="atnet-chip atnet-chip-waiting-user">waiting user</span>
+          : forest?.activeTask === true
+            ? <span className="atnet-chip atnet-chip-working">working</span>
+            : null}
         {forest !== null && forest.nodes.length > 7 ? (
           <button
             type="button"
