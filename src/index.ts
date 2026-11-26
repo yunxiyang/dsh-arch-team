@@ -7,6 +7,7 @@ import { TeamService, readyMessage } from './team.ts'
 import { installRole, roleForPreset } from './roles.ts'
 import { Interactions } from './interactions.ts'
 import { installTeamTools } from './tools.ts'
+import { Supervisor } from './supervisor.ts'
 
 export const name = 'arch-team'
 export const inject = ['agents', 'agentPresets', 'agentTeams', 'sessionPersistence', 'sessionProjections', 'sessionQuery', 'sessions', 'storageDomain', 'subagents', 'systemPrompt', 'tools']
@@ -16,6 +17,8 @@ export async function apply(ctx: Context): Promise<void> {
   const team = new TeamService(ctx, store)
   const ledger = new LedgerService(store)
   const interactions = new Interactions(ctx, store, team, ledger)
+  const supervisor = new Supervisor(ctx, store, ledger)
+  const stopSupervisor = supervisor.start()
   const disposers = new Map<Agent, () => void>()
   const selectedPresets = new WeakMap<Agent, string>()
   const observedPresets = new WeakMap<Agent, string | null>()
@@ -68,6 +71,9 @@ export async function apply(ctx: Context): Promise<void> {
   ctx.on('agent/disposed', ({ agent }) => {
     disposers.get(agent)?.()
     disposers.delete(agent)
+  })
+  ctx.on('agent/status', ({ status }) => {
+    if (status === 'idle') supervisor.request()
   })
   ctx.on('agent-preset/selected', (sessionId, preset) => {
     const agent = ctx.agents.get(sessionId)
@@ -126,6 +132,7 @@ export async function apply(ctx: Context): Promise<void> {
     await interactions.recordUserReply(agent, turn)
   })
   ctx.effect(() => async () => {
+    stopSupervisor()
     interactions.dispose()
     await store.close()
     for (const dispose of disposers.values()) dispose()
@@ -134,5 +141,6 @@ export async function apply(ctx: Context): Promise<void> {
   const { agentPresetProjectionDefinition } = await import('@deepseek-ai/dsh-agent-preset-registry')
   presetProjection = await ctx.sessionProjections.register(agentPresetProjectionDefinition)
   for (const agent of ctx.agents.list()) configure(agent)
+  supervisor.request()
   ctx.logger.info('archTeam storage domain opened')
 }
