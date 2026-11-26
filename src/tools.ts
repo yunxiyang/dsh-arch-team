@@ -47,7 +47,7 @@ export function installTeamTools(agent: Agent, role: Role, interactions: Interac
       },
     }), defineTool({
       name: 'team_stop',
-      description: '用户要求终止当前团队任务，或任务需要中途停止时调用。即使仍有未完成交互，也会结束团队任务并停止后续巡检。',
+      description: '用户要求终止当前团队任务，或任务需要中途停止时调用。它会停止团队 Agent、结清当前团队的 work、question、task 交互，并停止后续巡检；用户通道不受影响。',
       parameters: { reason: { ...text, required: true } },
       output: { schema: { type: 'object', additionalProperties: false, properties: {
         accepted: { type: 'boolean' }, reason: text,

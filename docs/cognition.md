@@ -121,11 +121,11 @@ activeTask
 两种结束方式：
 
 - `team_finish`：任务正常完成，要求团队通道已经结清。
-- `team_stop`：用户要求中途终止，允许账本仍有未闭合交互。
+- `team_stop`：用户要求中途终止，结束当前一代团队交互。
 
 `team_finish` 和 `team_stop` 都会清除 `waitingUser`。
 
-`team_stop` 会停止团队任务并取消正在运行的成员，不会清空账本。
+`team_stop` 会停止团队 Agent、结清 `work/question/task`，并保留 `user` 通道。
 
 Session 被归档时，团队任务停止，Supervisor 不再巡检或恢复该团队。
 

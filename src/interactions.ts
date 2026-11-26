@@ -60,14 +60,14 @@ export class Interactions {
     const from: LedgerNode = team.role
     const to: LedgerNode = team.role === 'architect' ? 'commander' : 'architect'
     if (team.role === 'architect' && input.kind === 'work') {
-      const openWork = this.ledger.balance(team.rootId, from, to, 'work') > 0
+      const openWork = this.ledger.balance(team.rootId, from, to, 'work') !== 0
       if (openWork) {
         throw new TeamError('当前已有进行中的 work。请使用 supplement 追加要求，或等待这次 work 收口。', 'ARCH_LEDGER_OPEN')
       }
     }
     if (team.role === 'architect' && input.kind === 'supplement') {
       if (team.root.activeTask !== true
-        || this.ledger.balance(team.rootId, from, to, 'work') <= 0) {
+        || this.ledger.balance(team.rootId, from, to, 'work') === 0) {
         throw new TeamError('当前没有可以补充的 work。请先发起 work。', 'ARCH_LEDGER_NO_DEBT')
       }
       await this.sendText(exec.agent, SessionId(target), `Team supplement\n\n${input.content}`, exec.signal)
@@ -235,7 +235,9 @@ export class Interactions {
     if (team.role !== 'architect') throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
     if (team.root.activeTask !== true) throw new TeamError('当前没有可停止的团队工作。', 'ARCH_WORK_NOT_FOUND')
     await this.setActiveTask(team.rootId, false)
+    this.cancelQuestions(team.rootId)
     await this.stopTeam(team.rootId)
+    await this.ledger.settleTeam(team.rootId)
     return { accepted: true as const, reason }
   }
 

@@ -12,6 +12,7 @@ const routes = new Set([
 ])
 
 const singleOpenChannels = new Set(['work', 'question', 'task'])
+const teamChannels = new Set<LedgerChannel>(['work', 'question', 'task'])
 
 const keyOf = (entry: Pick<LedgerEntry, 'node' | 'peer' | 'channel'>) =>
   `${entry.node}:${entry.peer}:${entry.channel}`
@@ -53,6 +54,25 @@ export class LedgerService {
         revision: current.revision + 1,
         entries: current.entries.map(entry => ({ ...entry, balance: 0 })),
       }
+      await tx.updateLedger(rootId, () => next)
+      return next
+    })
+  }
+
+  async settleTeam(rootId: SessionId): Promise<Ledger | null> {
+    return this.store.withTeamLock(rootId, async tx => {
+      const current = tx.readLedger(rootId)
+      if (!current) return null
+      this.assertBalanced(current)
+      this.assertSingleOpen(current)
+      const next: Ledger = {
+        ...current,
+        revision: current.revision + 1,
+        entries: current.entries.map(entry => teamChannels.has(entry.channel)
+          ? { ...entry, balance: 0 }
+          : entry),
+      }
+      this.assertBalanced(next)
       await tx.updateLedger(rootId, () => next)
       return next
     })

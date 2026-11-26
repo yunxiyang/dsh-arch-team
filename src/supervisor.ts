@@ -71,13 +71,21 @@ export class Supervisor {
   }
 
   async stopTeam(rootId: SessionId, disposeRoot = false): Promise<void> {
+    const children: Agent[] = []
     for (const agent of this.ctx.agents.list()) {
-      if (agent.id === rootId || agent.status !== 'running') continue
+      if (agent.id === rootId) continue
       try {
-        if (this.ctx.subagents.rootOf(agent).id === rootId) agent.cancel({ kind: 'parent' })
+        if (this.ctx.subagents.rootOf(agent).id !== rootId) continue
+        children.push(agent)
+        if (agent.status === 'running') agent.cancel({ kind: 'parent' })
       } catch (error: unknown) {
         this.ctx.logger.warn(`arch-team supervisor could not stop ${agent.id} for ${rootId}: ${String(error)}`)
       }
+    }
+    const idle = await Promise.allSettled(children.map(agent => agent.whenIdle()))
+    const failures = idle.flatMap(result => result.status === 'rejected' ? [result.reason] : [])
+    if (failures.length > 0) {
+      throw new AggregateError(failures, `Team ${rootId}: failed to stop team agents`)
     }
     if (!disposeRoot) return
     const handle = this.resumed.get(rootId)

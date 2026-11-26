@@ -321,13 +321,21 @@ waitingUser: boolean
 
 ```text
 要求 activeTask = true
+取消等待中的同步提问
+取消正在运行的指挥官和专业成员
 设置 activeTask = false
 设置 waitingUser = false
-取消正在运行的指挥官和专业成员
+结清 work / question / task
+保留 user
 停止 Supervisor 后续巡检
 ```
 
-不要求账本已结清，也不清空账本。
+停止后的不变量是：
+
+```text
+activeTask = false
+team channels = 0
+```
 
 ### 7.3 Session 归档
 
