@@ -24,6 +24,7 @@ export class Interactions {
     private readonly store: StateStore,
     private readonly teams: TeamService,
     private readonly ledger: LedgerService,
+    private readonly stopTeam: (rootId: SessionIdType) => Promise<void>,
   ) {}
 
   async handoff(exec: ToolRunContext, input: { kind: Handoff; content: string }) {
@@ -129,6 +130,7 @@ export class Interactions {
     if (team.role !== 'architect') throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
     if (team.root.activeTask !== true) throw new TeamError('No active task to stop', 'ARCH_WORK_NOT_FOUND')
     await this.setActiveTask(team.rootId, false)
+    await this.stopTeam(team.rootId)
     return { accepted: true as const, reason }
   }
 

@@ -7,6 +7,8 @@ export const memberRoleSchema = z.enum(memberRoles)
 export type MemberRole = z.infer<typeof memberRoleSchema>
 
 export const handoffKinds = ['work', 'supplement', 'ask', 'reply', 'report', 'blocked'] as const
+export const architectHandoffKinds = ['work', 'supplement', 'ask', 'reply'] as const
+export const commanderHandoffKinds = ['ask', 'reply', 'report', 'blocked'] as const
 export const specialistRoles = ['explorer', 'executor', 'reviewer'] as const
 export const deliveryKinds = ['document', 'code', 'review'] as const
 export const ledgerNodes = ['user', 'architect', 'commander', 'explorer', 'executor', 'reviewer'] as const

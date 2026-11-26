@@ -4,7 +4,7 @@ import { HarnessError } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-shell'
 import type { Interactions } from './interactions.ts'
 import type { Role } from './roles.ts'
-import { deliveryKinds, handoffKinds, specialistRoles } from './state/schema.ts'
+import { architectHandoffKinds, commanderHandoffKinds, deliveryKinds, specialistRoles } from './state/schema.ts'
 
 const text = { type: 'string' } as const
 const json = (value: unknown) => [{ type: 'text' as const, text: JSON.stringify(value) }]
@@ -19,7 +19,8 @@ export function installTeamTools(agent: Agent, role: Role, interactions: Interac
       description: role === 'architect'
         ? '把当前任务交给指挥官，或继续与指挥官交接。发起新任务用 kind=work。'
         : '向架构师提问、回复问题、报告交付或说明阻塞。',
-      parameters: { kind: { ...text, enum: handoffKinds, required: true }, content: { ...text, required: true } },
+      parameters: { kind: { ...text, enum: role === 'architect' ? architectHandoffKinds : commanderHandoffKinds, required: true },
+        content: { ...text, required: true } },
       output: { schema: accepted, render: (_args, value) => json(value) },
       execute: (args, exec) => interactions.handoff(exec, args),
     }))

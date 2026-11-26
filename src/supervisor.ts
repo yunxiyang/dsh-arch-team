@@ -60,15 +60,36 @@ export class Supervisor {
     if (failures.length > 0) throw new AggregateError(failures, 'arch-team supervisor failed to dispose resumed roots')
   }
 
-  stopSession(sessionId: SessionId): void {
+  async stopSession(sessionId: SessionId): Promise<void> {
     const state = this.store.read(sessionId)
     const rootId = state ? SessionId(state.rootSessionId) : sessionId
+    await this.markStopped(rootId)
+    await this.stopTeam(rootId, true)
+  }
+
+  async stopTeam(rootId: SessionId, disposeRoot = false): Promise<void> {
+    for (const agent of this.ctx.agents.list()) {
+      if (agent.id === rootId || agent.status !== 'running') continue
+      try {
+        if (this.ctx.subagents.rootOf(agent).id === rootId) agent.cancel({ kind: 'parent' })
+      } catch (error: unknown) {
+        this.ctx.logger.warn(`arch-team supervisor could not stop ${agent.id} for ${rootId}: ${String(error)}`)
+      }
+    }
+    if (!disposeRoot) return
     const handle = this.resumed.get(rootId)
     if (!handle) return
     this.resumed.delete(rootId)
-    void handle.dispose().catch((error: unknown) => {
-      this.ctx.logger.error(`arch-team supervisor failed to dispose stopped root ${rootId}: ${String(error)}`)
-    })
+    await handle.dispose()
+  }
+
+  private async markStopped(rootId: SessionId): Promise<void> {
+    const state = this.store.read(rootId)
+    if (state?.role !== 'architect' || state.activeTask !== true) return
+    await this.store.withTeamLock(rootId, tx => tx.update(rootId, current => {
+      if (current?.role !== 'architect') throw new Error(`Team ${rootId}: missing architect state`)
+      return { ...current, revision: current.revision + 1, activeTask: false }
+    }))
   }
 
   request(): void {
@@ -133,10 +154,13 @@ export class Supervisor {
   private async ensureRoot(rootId: SessionId): Promise<Agent> {
     const live = this.ctx.agents.get(rootId)
     if (live) return live
+    if (this.ctx.workspaceRegistry.archivedSessionIds.includes(rootId)) {
+      throw new Error(`Team ${rootId}: supervisor cannot resume an archived root`)
+    }
     const running = this.resuming.get(rootId)
     if (running) return running
     const resume = this.ctx.agents.resume({ resumeSessionId: rootId, signal: this.abort.signal }).then(async handle => {
-      if (this.disposed) {
+      if (this.disposed || this.ctx.workspaceRegistry.archivedSessionIds.includes(rootId)) {
         await handle.dispose()
         throw new Error(`Team ${rootId}: supervisor stopped while resuming the root`)
       }
