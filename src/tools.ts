@@ -56,13 +56,6 @@ export function installTeamTools(agent: Agent, role: Role, interactions: Interac
         render: (_args, value) => json(value) },
       execute: (args, exec) => interactions.delegate(exec, args),
     }), defineTool({
-      name: 'wait_for',
-      description: '结束当前 turn，等待指定成员交回 result 或 failure。',
-      parameters: { target: { ...text, enum: specialistRoles, required: true } },
-      output: { schema: { type: 'object', additionalProperties: false, properties: { state: { ...text, enum: ['waiting'] } } },
-        render: (_args, value) => json(value) },
-      execute: (args, exec) => interactions.waitFor(exec, args),
-    }), defineTool({
       name: 'member_reply',
       description: '回复指定成员正在等待的问题，答复直接完成该成员的原工具调用。',
       parameters: { target: { ...text, enum: specialistRoles, required: true }, content: { ...text, required: true } },

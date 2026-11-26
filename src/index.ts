@@ -1,7 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-loop'
-import { SessionId } from '@deepseek-ai/dsh-session'
+import { LedgerService } from './state/ledger.ts'
 import { StateStore } from './state/store.ts'
 import { TeamService, readyMessage } from './team.ts'
 import { installRole, roleForPreset } from './roles.ts'
@@ -14,7 +14,8 @@ export const inject = ['agents', 'agentPresets', 'agentTeams', 'sessionPersisten
 export async function apply(ctx: Context): Promise<void> {
   const store = await StateStore.open(ctx)
   const team = new TeamService(ctx, store)
-  const interactions = new Interactions(ctx, store, team)
+  const ledger = new LedgerService(store)
+  const interactions = new Interactions(ctx, store, team, ledger)
   const disposers = new Map<Agent, () => void>()
   const selectedPresets = new WeakMap<Agent, string>()
   const observedPresets = new WeakMap<Agent, string | null>()
@@ -114,8 +115,15 @@ export async function apply(ctx: Context): Promise<void> {
     if (role === 'architect' && hasUserInput) {
       await team.installArchitect(agent, signal)
       await team.ensureTeam(agent, signal)
+      const userInputs = messages.filter(message => message.source.kind === 'user'
+        && message.content.some(block => block.type === 'text' && block.text.trim().length > 0))
+      await interactions.recordUserInput(agent, userInputs.length)
     }
     return next()
+  })
+  ctx.on('agent/turn-stopping', async ({ agent, turn }) => {
+    if (roleForPreset(declaredPreset(agent)) !== 'architect') return
+    await interactions.recordUserReply(agent, turn)
   })
   ctx.effect(() => async () => {
     interactions.dispose()

@@ -9,6 +9,12 @@ export type MemberRole = z.infer<typeof memberRoleSchema>
 export const handoffKinds = ['work', 'supplement', 'ask', 'reply', 'report', 'blocked'] as const
 export const specialistRoles = ['explorer', 'executor', 'reviewer'] as const
 export const deliveryKinds = ['document', 'code', 'review'] as const
+export const ledgerNodes = ['user', 'architect', 'commander', 'explorer', 'executor', 'reviewer'] as const
+export const ledgerChannels = ['work', 'question', 'task', 'user'] as const
+export const ledgerNodeSchema = z.enum(ledgerNodes)
+export const ledgerChannelSchema = z.enum(ledgerChannels)
+export type LedgerNode = z.infer<typeof ledgerNodeSchema>
+export type LedgerChannel = z.infer<typeof ledgerChannelSchema>
 
 const id = z.string().min(1)
 const plannedMember = z.strictObject({ childId: id })
@@ -53,9 +59,36 @@ export const snapshotSchema = z.union([
 
 export type Snapshot = z.infer<typeof snapshotSchema>
 
+const ledgerEntry = z.strictObject({
+  node: ledgerNodeSchema,
+  peer: ledgerNodeSchema,
+  channel: ledgerChannelSchema,
+  balance: z.int(),
+})
+
+export const ledgerSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  revision: z.int().positive(),
+  rootSessionId: id,
+  entries: z.array(ledgerEntry),
+}).superRefine((ledger, context) => {
+  const keys = new Set<string>()
+  for (const entry of ledger.entries) {
+    const key = `${entry.node}:${entry.peer}:${entry.channel}`
+    if (keys.has(key)) context.addIssue({ code: 'custom', path: ['entries'], message: `Duplicate ledger entry ${key}` })
+    keys.add(key)
+  }
+})
+
+export type Ledger = z.infer<typeof ledgerSchema>
+export type LedgerEntry = z.infer<typeof ledgerEntry>
+
 export const archTeamDomainSpec = defineDomain({
   name: 'arch_team',
   version: 1,
   layout: 'per-record',
-  tables: { sessions: domainTable<SessionId, Snapshot>(snapshotSchema) },
+  tables: {
+    sessions: domainTable<SessionId, Snapshot>(snapshotSchema),
+    ledgers: domainTable<SessionId, Ledger>(ledgerSchema),
+  },
 })

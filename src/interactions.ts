@@ -3,6 +3,8 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { SessionId, type SessionId as SessionIdType } from '@deepseek-ai/dsh-session'
 import type { MemberRole } from './state/schema.ts'
+import type { LedgerChannel, LedgerNode } from './state/schema.ts'
+import type { LedgerService } from './state/ledger.ts'
 import type { StateStore } from './state/store.ts'
 import type { TeamService } from './team.ts'
 
@@ -17,7 +19,12 @@ export class Interactions {
   private readonly questions = new Map<SessionIdType, PromiseWithResolvers<string>>()
   private disposed = false
 
-  constructor(private readonly ctx: Context, private readonly store: StateStore, private readonly teams: TeamService) {}
+  constructor(
+    private readonly ctx: Context,
+    private readonly store: StateStore,
+    private readonly teams: TeamService,
+    private readonly ledger: LedgerService,
+  ) {}
 
   async handoff(exec: ToolRunContext, input: { kind: Handoff; content: string }) {
     if (!exec.agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
@@ -29,11 +36,13 @@ export class Interactions {
       if (!['work', 'supplement', 'ask', 'reply'].includes(input.kind)) {
         throw new TeamError(`architect cannot send ${input.kind}`, 'ARCH_ROLE_MISMATCH')
       }
-      if (input.kind === 'work') await this.setActiveTask(team.rootId, true)
     } else if (!['ask', 'reply', 'report', 'blocked'].includes(input.kind)) {
       throw new TeamError(`commander cannot send ${input.kind}`, 'ARCH_ROLE_MISMATCH')
     }
     await this.sendText(exec.agent, SessionId(target), `Team ${input.kind}\n\n${input.content}`, exec.signal)
+    await this.ledger.record(team.rootId, team.role, team.role === 'architect' ? 'commander' : 'architect',
+      this.handoffChannel(team.role, input.kind))
+    if (team.role === 'architect' && input.kind === 'work') await this.setActiveTask(team.rootId, true)
     return { accepted: true as const }
   }
 
@@ -52,6 +61,7 @@ export class Interactions {
       '',
       '需要指挥官决定时使用 ask_commander；完成本次工作后使用 report_commander(kind=result) 交回，无法完成时使用 report_commander(kind=failure)。',
     ].join('\n'), exec.signal)
+    await this.ledger.record(team.rootId, 'commander', input.target, 'task')
     return { accepted: true as const, target: input.target }
   }
 
@@ -70,6 +80,7 @@ export class Interactions {
     exec.signal.addEventListener('abort', abort, { once: true })
     try {
       await this.sendText(exec.agent, commanderId, `Team question\n\n${input.question}`, exec.signal)
+      await this.ledger.record(team.rootId, team.role, 'commander', 'question')
       return { accepted: true as const, content: await waiter.promise }
     } finally {
       this.questions.delete(exec.agent.id)
@@ -85,6 +96,7 @@ export class Interactions {
     }
     const commanderId = SessionId(team.members.commander.childId)
     await this.sendText(exec.agent, commanderId, `Team ${input.kind}\n\n${input.content}`, exec.signal)
+    await this.ledger.record(team.rootId, team.role, 'commander', 'task')
     return { accepted: true as const }
   }
 
@@ -96,18 +108,10 @@ export class Interactions {
     const target = SessionId(team.members[input.target].childId)
     const question = this.questions.get(target)
     if (!question) throw new TeamError(`No waiting question from ${input.target}`, 'ARCH_BAD_REFERENCE')
+    await this.ledger.record(team.rootId, 'commander', input.target, 'question')
     this.questions.delete(target)
     question.resolve(input.content)
     return { accepted: true as const }
-  }
-
-  async waitFor(exec: ToolRunContext, input: { target: MemberRole }) {
-    if (!exec.agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
-    const team = await this.teams.contextOf(exec.agent)
-    if (team.role !== 'commander') throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
-    if (input.target === 'commander') throw new TeamError('wait_for target must be a specialist', 'ARCH_BAD_REFERENCE')
-    exec.concludeTurn()
-    return { state: 'waiting' as const }
   }
 
   async finish(exec: ToolRunContext): Promise<void> {
@@ -115,6 +119,7 @@ export class Interactions {
     const team = await this.teams.contextOf(exec.agent)
     if (team.role !== 'architect') throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
     if (team.root.activeTask !== true) throw new TeamError('No active task to finish', 'ARCH_WORK_NOT_FOUND')
+    this.ledger.assertTeamSettled(team.rootId)
     await this.setActiveTask(team.rootId, false)
   }
 
@@ -130,7 +135,35 @@ export class Interactions {
   async status(exec: ToolRunContext) {
     if (!exec.agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
     const team = await this.teams.contextOf(exec.agent)
-    return { role: team.role, activeTask: team.root.activeTask === true }
+    this.ledger.assertValid(team.rootId)
+    return {
+      role: team.role,
+      activeTask: team.root.activeTask === true,
+      total: this.ledger.total(team.rootId),
+      entries: this.ledger.entries(team.rootId),
+    }
+  }
+
+  async recordUserInput(agent: Agent, count: number): Promise<void> {
+    if (count <= 0) return
+    const state = this.store.read(agent.session)
+    if (state?.role !== 'architect') throw new TeamError(`Session ${agent.id}: user input belongs to the architect`, 'ARCH_ROLE_MISMATCH')
+    for (let index = 0; index < count; index += 1) {
+      await this.ledger.record(SessionId(state.rootSessionId), 'user', 'architect', 'user')
+    }
+  }
+
+  async recordUserReply(agent: Agent, turn: number): Promise<void> {
+    const state = this.store.read(agent.session)
+    if (state?.role !== 'architect') throw new TeamError(`Session ${agent.id}: user reply belongs to the architect`, 'ARCH_ROLE_MISMATCH')
+    const rootId = SessionId(state.rootSessionId)
+    if (!this.ledger.hasCredit(rootId, 'architect', 'user', 'user')) return
+    const reply = agent.session.snapshotEvents().filter(event => event.type === 'assistant/message'
+      && event.data.turn === turn
+      && event.data.message.content.some(block => block.type === 'text' && block.text.trim().length > 0)
+      && !event.data.message.content.some(block => block.type === 'tool-call')).at(-1)
+    if (!reply) return
+    await this.ledger.record(rootId, 'architect', 'user', 'user')
   }
 
   dispose(): void {
@@ -149,5 +182,12 @@ export class Interactions {
   private async sendText(agent: Agent, target: SessionIdType, text: string, signal: AbortSignal): Promise<void> {
     if (this.disposed) throw new TeamError('Team interactions stopped', 'ARCH_STOPPED')
     await this.ctx.subagents.sendMessage(agent, target, [{ type: 'text', text }], { signal })
+  }
+
+  private handoffChannel(role: 'architect' | 'commander', kind: Handoff): LedgerChannel {
+    if (kind === 'ask' || kind === 'reply') return 'question'
+    if (role === 'architect' && (kind === 'work' || kind === 'supplement')) return 'work'
+    if (role === 'commander' && (kind === 'report' || kind === 'blocked')) return 'work'
+    throw new TeamError(`${role} cannot account ${kind}`, 'ARCH_ROLE_MISMATCH')
   }
 }
