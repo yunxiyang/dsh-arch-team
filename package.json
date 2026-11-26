@@ -35,6 +35,7 @@
     "@deepseek-ai/dsh-system-prompt": ">=0.2.2-rc.1 <0.3.0",
     "@deepseek-ai/dsh-storage-domain": ">=0.2.2-rc.1 <0.3.0",
     "@deepseek-ai/dsh-tools": ">=0.2.2-rc.1 <0.3.0",
+    "@deepseek-ai/dsh-workspace": ">=0.2.2-rc.1 <0.3.0",
     "@deepseek-ai/dsh-working-directory": ">=0.2.2-rc.1 <0.3.0"
   },
   "devDependencies": {
@@ -57,6 +58,7 @@
     "@deepseek-ai/dsh-subagent-spawn-in-process": "link:../deepseek-harness/packages/subagent/subagent-spawn-in-process",
     "@deepseek-ai/dsh-system-prompt": "link:../deepseek-harness/packages/core/system-prompt",
     "@deepseek-ai/dsh-tools": "link:../deepseek-harness/packages/core/tools",
+    "@deepseek-ai/dsh-workspace": "link:../deepseek-harness/packages/workspace/workspace",
     "@deepseek-ai/dsh-working-directory": "link:../deepseek-harness/packages/session/working-directory",
     "@types/node": "22.20.0",
     "tsdown": "0.22.14",

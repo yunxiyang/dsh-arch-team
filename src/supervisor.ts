@@ -1,35 +1,74 @@
 import type { Context } from '@deepseek-ai/cordis'
-import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { Agent, AgentHandle } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-loop'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { LedgerError, LedgerService } from './state/ledger.ts'
-import type { ArchitectSnapshot } from './team.ts'
+import type { ArchitectSnapshot, TeamService } from './team.ts'
 import type { LedgerChannel, LedgerEntry, LedgerNode } from './state/schema.ts'
 import type { StateStore } from './state/store.ts'
 
 type WakeRole = Exclude<LedgerNode, 'user'>
 
+declare module '@deepseek-ai/dsh-llm' {
+  interface MessageSourceMap {
+    'arch-team-supervisor': {
+      kind: 'arch-team-supervisor'
+      form: 'notice'
+      summary: string
+      rootSessionId: SessionId
+    }
+  }
+}
+
 const wakeRoles: readonly WakeRole[] = ['architect', 'commander', 'explorer', 'executor', 'reviewer']
+const wakeChannels: readonly LedgerChannel[] = ['work', 'question', 'task']
 
 export class Supervisor {
   private queued = false
   private running = false
   private disposed = false
+  private timer: ReturnType<typeof setInterval> | undefined
+  private readonly abort = new AbortController()
+  private readonly resumed = new Map<SessionId, AgentHandle>()
+  private readonly resuming = new Map<SessionId, Promise<Agent>>()
 
   constructor(
     private readonly ctx: Context,
     private readonly store: StateStore,
     private readonly ledger: LedgerService,
+    private readonly teams: TeamService,
   ) {}
 
-  start(intervalMs = 1000): () => void {
-    const timer = setInterval(() => this.request(), intervalMs)
-    timer.unref()
-    return () => {
-      clearInterval(timer)
-      this.disposed = true
-    }
+  start(intervalMs = 1000): void {
+    if (this.timer) return
+    this.timer = setInterval(() => this.request(), intervalMs)
+    this.timer.unref()
+  }
+
+  async stop(): Promise<void> {
+    if (this.disposed) return
+    this.disposed = true
+    this.queued = false
+    this.abort.abort()
+    if (this.timer) clearInterval(this.timer)
+    this.timer = undefined
+    const handles = [...this.resumed.values()]
+    this.resumed.clear()
+    const results = await Promise.allSettled(handles.map(handle => handle.dispose()))
+    const failures = results.flatMap(result => result.status === 'rejected' ? [result.reason] : [])
+    if (failures.length > 0) throw new AggregateError(failures, 'arch-team supervisor failed to dispose resumed roots')
+  }
+
+  stopSession(sessionId: SessionId): void {
+    const state = this.store.read(sessionId)
+    const rootId = state ? SessionId(state.rootSessionId) : sessionId
+    const handle = this.resumed.get(rootId)
+    if (!handle) return
+    this.resumed.delete(rootId)
+    void handle.dispose().catch((error: unknown) => {
+      this.ctx.logger.error(`arch-team supervisor failed to dispose stopped root ${rootId}: ${String(error)}`)
+    })
   }
 
   request(): void {
@@ -57,9 +96,12 @@ export class Supervisor {
   }
 
   private async patrol(): Promise<void> {
+    const archived = new Set(this.ctx.workspaceRegistry.archivedSessionIds)
     for (const [id, state] of this.store.entries()) {
       if (this.disposed) return
-      if (state.role !== 'architect' || state.team.state !== 'ready') continue
+      if (archived.has(id)) continue
+      if (state.role !== 'architect' || state.activeTask !== true || state.team.state !== 'ready') continue
+      if (!this.hasTeamCredits(SessionId(id))) continue
       try {
         await this.inspectTeam(SessionId(id), state)
       } catch (error: unknown) {
@@ -75,44 +117,92 @@ export class Supervisor {
   private async inspectTeam(rootId: SessionId, state: ArchitectSnapshot): Promise<void> {
     this.ledger.assertValid(rootId)
     if (state.team.state !== 'ready') throw new Error(`Team ${rootId}: supervisor observed an unready team`)
-    if (state.activeTask !== true) return
+    if (state.activeTask !== true || !this.hasTeamCredits(rootId)) return
+    const root = await this.ensureRoot(rootId)
+    await this.teams.ensureTeam(root, this.abort.signal)
     for (const role of wakeRoles) {
       if (this.disposed) return
       const sessionId = role === 'architect' ? rootId : SessionId(state.team.members[role].childId)
       const agent = this.ctx.agents.get(sessionId)
-      if (!agent) {
-        this.ctx.logger.error(`arch-team supervisor missing live ${role} ${sessionId} for active team ${rootId}`)
-        continue
-      }
-      if (agent.status === 'running') continue
-      const credits = this.credits(rootId, role)
-      if (credits.length === 0) continue
-      await this.wake(agent, rootId, role)
+      if (agent?.status === 'running') continue
+      if (this.credits(rootId, role).length === 0) continue
+      await this.wake(agent, root, rootId, role)
     }
   }
 
-  private async wake(agent: Agent, rootId: SessionId, role: WakeRole): Promise<void> {
+  private async ensureRoot(rootId: SessionId): Promise<Agent> {
+    const live = this.ctx.agents.get(rootId)
+    if (live) return live
+    const running = this.resuming.get(rootId)
+    if (running) return running
+    const resume = this.ctx.agents.resume({ resumeSessionId: rootId, signal: this.abort.signal }).then(async handle => {
+      if (this.disposed) {
+        await handle.dispose()
+        throw new Error(`Team ${rootId}: supervisor stopped while resuming the root`)
+      }
+      this.resumed.set(rootId, handle)
+      return handle.agent
+    }).catch((error: unknown) => {
+      const current = this.ctx.agents.get(rootId)
+      if (current) return current
+      throw error
+    }).finally(() => {
+      this.resuming.delete(rootId)
+    })
+    this.resuming.set(rootId, resume)
+    return resume
+  }
+
+  private async wake(agent: Agent | undefined, root: Agent, rootId: SessionId, role: WakeRole): Promise<void> {
     const state = this.store.read(rootId)
-    if (state?.role !== 'architect' || state.activeTask !== true) return
+    if (state?.role !== 'architect' || state.activeTask !== true || state.team.state !== 'ready') return
+    if (this.ctx.workspaceRegistry.archivedSessionIds.includes(rootId)) return
     this.ledger.assertValid(rootId)
     const current = this.credits(rootId, role)
-    if (current.length === 0 || agent.status !== 'idle') return
-    if (agent.inbox.nextTurn.length > 0 || agent.inbox.nextStep.length > 0) return
-    const text = [
-      'Supervisor detected open team interactions.',
-      `Team: ${rootId}`,
-      `Node: ${role}`,
-      'Open credits:',
-      ...current.map(entry => `- peer=${entry.peer} channel=${entry.channel} balance=+${entry.balance}`),
-      `Team task active: ${String(state.activeTask === true)}`,
-      'This node is idle.',
-      'This runtime notice does not change the team ledger.',
+    if (current.length === 0) return
+    const text = this.notice(current)
+    if (agent) {
+      if (agent.status !== 'idle') return
+      if (agent.inbox.nextTurn.length > 0 || agent.inbox.nextStep.length > 0) return
+      agent.followup(createUserMessage({
+        content: [{ type: 'text', text }],
+        source: {
+          kind: 'arch-team-supervisor',
+          form: 'notice',
+          summary: 'Open team interaction notice',
+          rootSessionId: rootId,
+        },
+      }))
+      this.ctx.logger.info(`arch-team supervisor woke ${role} ${agent.id} for team ${rootId}`)
+      return
+    }
+    const sessionId = role === 'architect' ? rootId : SessionId(state.team.members[role].childId)
+    const messageId = await this.ctx.subagents.sendMessage(root, sessionId, [{ type: 'text', text }], {
+      signal: this.abort.signal,
+    })
+    this.ctx.logger.info(`arch-team supervisor restored and woke ${role} ${sessionId} for team ${rootId}: ${messageId}`)
+  }
+
+  private notice(credits: readonly LedgerEntry[]): string {
+    return [
+      'Supervisor 提醒',
+      '',
+      '你当前已停止运行，但账本中仍有属于你的欠账：',
+      '',
+      ...credits.map(entry => `- peer=${entry.peer} channel=${entry.channel} balance=+${entry.balance}`),
+      '',
+      '欠账来源：',
+      '这些是你收到但尚未产生反向回应的团队交互。对应的反向交互成功记录后，欠账才会关闭。',
+      '',
+      '关闭方式：',
+      '通过对应的团队交互完成回应。成功、失败或阻塞都属于有效回应；没有更多业务内容时，允许空内容。',
+      '',
+      '只输出普通 assistant 文本不会产生团队交互，也不会关闭欠账。',
     ].join('\n')
-    agent.followup(createUserMessage({
-      content: [{ type: 'text', text }],
-      source: { kind: 'agent-message', form: 'relay', senderSessionId: rootId },
-    }))
-    this.ctx.logger.info(`arch-team supervisor woke ${role} ${agent.id} for team ${rootId}`)
+  }
+
+  private hasTeamCredits(rootId: SessionId): boolean {
+    return this.ledger.entries(rootId).some(entry => entry.balance > 0 && wakeChannels.includes(entry.channel))
   }
 
   private credits(rootId: SessionId, role: WakeRole): LedgerEntry[] {
@@ -121,5 +211,3 @@ export class Supervisor {
       && wakeChannels.includes(entry.channel))
   }
 }
-
-const wakeChannels: readonly LedgerChannel[] = ['work', 'question', 'task']

@@ -1,6 +1,8 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-loop'
+import type {} from '@deepseek-ai/dsh-workspace'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import { LedgerService } from './state/ledger.ts'
 import { StateStore } from './state/store.ts'
 import { TeamService, readyMessage } from './team.ts'
@@ -10,15 +12,15 @@ import { installTeamTools } from './tools.ts'
 import { Supervisor } from './supervisor.ts'
 
 export const name = 'arch-team'
-export const inject = ['agents', 'agentPresets', 'agentTeams', 'sessionPersistence', 'sessionProjections', 'sessionQuery', 'sessions', 'storageDomain', 'subagents', 'systemPrompt', 'tools']
+export const inject = ['agents', 'agentPresets', 'agentTeams', 'sessionPersistence', 'sessionProjections', 'sessionQuery', 'sessions', 'storageDomain', 'subagents', 'systemPrompt', 'tools', 'workspaceRegistry']
 
 export async function apply(ctx: Context): Promise<void> {
   const store = await StateStore.open(ctx)
   const team = new TeamService(ctx, store)
   const ledger = new LedgerService(store)
   const interactions = new Interactions(ctx, store, team, ledger)
-  const supervisor = new Supervisor(ctx, store, ledger)
-  const stopSupervisor = supervisor.start()
+  const supervisor = new Supervisor(ctx, store, ledger, team)
+  supervisor.start()
   const disposers = new Map<Agent, () => void>()
   const selectedPresets = new WeakMap<Agent, string>()
   const observedPresets = new WeakMap<Agent, string | null>()
@@ -75,6 +77,7 @@ export async function apply(ctx: Context): Promise<void> {
   ctx.on('agent/status', ({ status }) => {
     if (status === 'idle') supervisor.request()
   })
+  ctx.on('workspace/session-stop', ({ sessionId }) => supervisor.stopSession(SessionId(sessionId)))
   ctx.on('agent-preset/selected', (sessionId, preset) => {
     const agent = ctx.agents.get(sessionId)
     if (!agent) return
@@ -98,7 +101,7 @@ export async function apply(ctx: Context): Promise<void> {
   }, { prepend: true })
   ctx.on('agent/pre-step', async ({ agent, messages, signal }, next) => {
     const firstTurn = ctx.agents.turnBoundaryOf(agent.session).lastTurn === 0
-    if (firstTurn) await alignComposition(agent)
+    await alignComposition(agent)
     const role = configure(agent)
     if (messages.length > 0) ctx.logger.info(`arch-team pre-step: Session ${agent.id}, declared=${String(declaredPreset(agent))}, composed=${String(ctx.agentPresets.composedPreset(agent.ctx))}, role=${String(role)}, installed=${String(disposers.has(agent))}, tools=${ctx.tools.definitions(agent).map(tool => tool.name).filter(name => name.startsWith('team_')).join(',')}`)
     if (role) assertConfigured(agent, role)
@@ -132,7 +135,7 @@ export async function apply(ctx: Context): Promise<void> {
     await interactions.recordUserReply(agent, turn)
   })
   ctx.effect(() => async () => {
-    stopSupervisor()
+    await supervisor.stop()
     interactions.dispose()
     await store.close()
     for (const dispose of disposers.values()) dispose()
