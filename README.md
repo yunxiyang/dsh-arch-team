@@ -27,4 +27,8 @@ pnpm dsh --profile arch-team-web --host 127.0.0.1 --port 0 --no-open
 
 探索者可编辑 Markdown、MDX、reStructuredText、AsciiDoc 和文本文件。执行者可编辑源码及单元测试。审查官的写入范围采用功能测试目录或文件命名，例如 `tests/functional/` 和 `example.e2e.ts`。执行者、审查官使用 `run_checks` 在宿主只读沙箱中执行检查。
 
+## 右侧栏 Agent 网络
+
+插件同时提供一个可选的右侧栏 “Agent 网络” 页面。它读取当前 Session 的 Agent 家族和上下文投影，展示角色节点、父子关系、运行状态与上下文占用。实现位于 `src/client/`，与团队交互和账本逻辑分开。
+
 当前核心团队由架构师、指挥官、探索者、执行者和审查官组成。修补匠的接入安排在核心协作之后，见[开发计划](docs/plan.md)。

@@ -1,0 +1,299 @@
+export const AGENT_NETWORK_STYLE_ID = 'dsh-arch-team/agent-network.css'
+
+export const agentNetworkStyles = String.raw`
+.atnet-panel {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.atnet-card {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 10px;
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+}
+.atnet-panel > .atnet-card {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.atnet-card-unframed {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.atnet-card-unframed .atnet-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+.atnet-card-unframed .atnet-canvas {
+  min-width: 0;
+}
+.atnet-card-title {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  min-width: 0;
+  margin-bottom: 10px;
+}
+.atnet-card-title-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  font-size: 13px;
+  font-weight: 650;
+}
+.atnet-card-sub {
+  min-width: 0;
+  flex: 1 1 160px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.atnet-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.atnet-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  padding: 2px 8px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 999px;
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.atnet-chip-on {
+  color: var(--dsw-alias-state-success-primary);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 40%, transparent);
+}
+.atnet-chip-team {
+  color: var(--dsw-alias-brand-primary, var(--color-blue-500));
+  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary, var(--color-blue-500)) 40%, transparent);
+}
+.atnet-toggle {
+  cursor: pointer;
+  font: inherit;
+  color: var(--dsw-alias-brand-primary, var(--color-blue-500));
+}
+.atnet-toggle:hover {
+  border-color: var(--dsw-alias-brand-primary, var(--color-blue-500));
+}
+.atnet-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+  margin: 0 0 10px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 10.5px;
+}
+.atnet-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.atnet-legend i {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+.atnet-legend .atnet-free {
+  background: color-mix(in srgb, var(--dsw-alias-label-secondary) 18%, transparent);
+}
+.atnet-legend .atnet-edge {
+  width: 14px;
+  height: 0;
+  border-radius: 0;
+  border-top: 2px dashed var(--dsw-alias-label-secondary);
+}
+.atnet-stage {
+  max-height: 560px;
+  overflow: auto;
+  overscroll-behavior-x: contain;
+  overflow-x: hidden;
+}
+.atnet-stage-all {
+  max-height: none;
+}
+.atnet-canvas {
+  position: relative;
+  min-height: 140px;
+  margin: 0 auto;
+}
+.atnet-links {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.atnet-link {
+  fill: none;
+  stroke-width: 1.5px;
+  stroke-opacity: .42;
+  transition: stroke-opacity .2s ease, filter .2s ease;
+}
+.atnet-link-live {
+  stroke-width: 2px;
+  stroke-opacity: .82;
+  stroke-dasharray: 4 5;
+  animation: atnet-dash 1.1s linear infinite;
+}
+.atnet-focus .atnet-link {
+  stroke-opacity: .1;
+}
+.atnet-focus .atnet-link-on .atnet-link {
+  stroke-opacity: .95;
+}
+.atnet-node {
+  position: absolute;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 7px 9px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 10px;
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  outline: none;
+  cursor: pointer;
+  transition: opacity .2s ease, transform .2s ease, border-color .2s ease, box-shadow .2s ease;
+}
+.atnet-node:hover, .atnet-node:focus-visible, .atnet-node-hover {
+  border-color: var(--dsw-alias-label-tertiary, var(--dsw-alias-border-l2));
+  box-shadow: 0 3px 12px color-mix(in srgb, var(--color-neutral-500) 22%, transparent);
+  transform: translateY(-2px);
+}
+.atnet-node:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary, var(--color-blue-500));
+  outline-offset: 1px;
+}
+.atnet-focus .atnet-node:not(.atnet-node-connected) {
+  opacity: .45;
+}
+.atnet-node-current {
+  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary, var(--color-blue-500)) 55%, var(--dsw-alias-border-l2));
+}
+.atnet-node-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+}
+.atnet-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  font-size: 9px;
+  font-weight: 700;
+}
+.atnet-node-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  font-weight: 650;
+  line-height: 1.35;
+}
+.atnet-self {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 999px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 9px;
+  line-height: 1.6;
+}
+.atnet-node-metric {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin-top: 4px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.atnet-node-billed {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 10px;
+}
+.atnet-bar {
+  display: flex;
+  height: 6px;
+  margin-top: 7px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--dsw-alias-label-secondary) 16%, transparent);
+}
+.atnet-bar i {
+  display: block;
+  height: 100%;
+  min-width: 1px;
+}
+.atnet-node-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 6px;
+  margin-top: auto;
+  padding-top: 5px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.atnet-node-meta span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.atnet-empty, .atnet-error {
+  padding: 18px 8px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  line-height: 1.5;
+  text-align: center;
+}
+.atnet-error {
+  color: var(--dsw-alias-state-error-primary, var(--color-red-500));
+}
+@keyframes atnet-dash {
+  to { stroke-dashoffset: -18; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .atnet-link-live {
+    animation: none;
+  }
+  .atnet-node {
+    transition: none;
+  }
+}
+`
