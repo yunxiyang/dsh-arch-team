@@ -29,7 +29,11 @@ interface ClientContext extends Context {
 
 function installStyles(): () => void {
   if (typeof document === 'undefined') return () => undefined
-  if (document.querySelector(`style[data-plugin-css="${AGENT_NETWORK_STYLE_ID}"]`) !== null) return () => undefined
+  const existing = document.querySelector<HTMLStyleElement>(`style[data-plugin-css="${AGENT_NETWORK_STYLE_ID}"]`)
+  if (existing !== null) {
+    existing.textContent = agentNetworkStyles
+    return () => existing.remove()
+  }
   const style = document.createElement('style')
   style.dataset.plugin = 'dsh-arch-team'
   style.dataset.pluginCss = AGENT_NETWORK_STYLE_ID

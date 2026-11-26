@@ -31,7 +31,6 @@ export type AgentNetworkRuntimeState = 'idle' | 'running' | 'waiting'
 
 export interface AgentNetworkLiveState {
   activeTask: boolean
-  total: number
   entries: {
     node: string
     peer: string
@@ -54,7 +53,7 @@ export interface AgentNetworkEdge {
 export interface AgentNetworkForest {
   nodes: AgentNetworkNode[]
   edges: AgentNetworkEdge[]
-  ledgerTotal: number
+  activeTask: boolean
 }
 
 const CATEGORY_COLORS: Record<AgentNetworkCategory, string> = {
@@ -283,7 +282,7 @@ export function agentNetworkFromSnapshot(snapshot: unknown, currentId: string | 
   return {
     nodes,
     edges,
-    ledgerTotal: 0,
+    activeTask: false,
   }
 }
 
@@ -300,7 +299,7 @@ export function applyAgentNetworkState(
   }
   return {
     ...forest,
-    ledgerTotal: live.total,
+    activeTask: live.activeTask,
     nodes: forest.nodes.map((node) => {
       const role = roles.get(node.id)
       const ledgerBalance = role === undefined

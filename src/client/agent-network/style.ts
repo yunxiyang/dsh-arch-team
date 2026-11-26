@@ -96,10 +96,10 @@ export const agentNetworkStyles = String.raw`
   color: var(--dsw-alias-state-success-primary);
   border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 40%, transparent);
 }
-.atnet-chip-error {
-  color: var(--dsw-alias-state-error-primary, var(--color-red-500));
-  border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary, var(--color-red-500)) 45%, transparent);
-  background: color-mix(in srgb, var(--dsw-alias-state-error-primary, var(--color-red-500)) 6%, var(--dsw-alias-bg-layer-2));
+.atnet-chip.atnet-chip-working {
+  color: #4f7cff;
+  border-color: #4f7cff6b;
+  background: #4f7cff12;
 }
 .atnet-toggle {
   cursor: pointer;
