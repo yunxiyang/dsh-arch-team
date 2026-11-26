@@ -38,6 +38,7 @@ export class Supervisor {
     private readonly store: StateStore,
     private readonly ledger: LedgerService,
     private readonly teams: TeamService,
+    private readonly cancelQuestions: (rootId: SessionId) => void,
   ) {}
 
   start(intervalMs = 1000): void {
@@ -83,6 +84,33 @@ export class Supervisor {
     await handle.dispose()
   }
 
+  private async stopAllLoops(rootId: SessionId): Promise<void> {
+    const agents = this.ctx.agents.list().filter(agent => {
+      if (agent.id === rootId) return true
+      try {
+        return this.ctx.subagents.rootOf(agent).id === rootId
+      } catch {
+        return false
+      }
+    })
+    const failures: unknown[] = []
+    for (const agent of agents) {
+      try {
+        // Cancel also clears pending inbox items when the agent is already idle.
+        agent.cancel({ kind: 'hook', reason: 'arch-team ledger recovery' })
+      } catch (error: unknown) {
+        failures.push(error)
+      }
+    }
+    const idle = await Promise.allSettled(agents.map(agent => agent.whenIdle()))
+    for (const result of idle) {
+      if (result.status === 'rejected') failures.push(result.reason)
+    }
+    if (failures.length > 0) {
+      throw new AggregateError(failures, `Team ${rootId}: failed to stop all active loops for ledger recovery`)
+    }
+  }
+
   private async markStopped(rootId: SessionId): Promise<void> {
     const state = this.store.read(rootId)
     if (state?.role !== 'architect' || state.activeTask !== true) return
@@ -93,8 +121,12 @@ export class Supervisor {
   }
 
   private async stopCorruptTeam(rootId: SessionId, error: LedgerError): Promise<void> {
+    const broken = this.ledger.read(rootId)
+    this.ctx.logger.error(`arch-team corrupt ledger snapshot for ${rootId}: ${JSON.stringify(broken)}`)
     await this.markStopped(rootId)
-    await this.stopTeam(rootId)
+    await this.stopAllLoops(rootId)
+    this.cancelQuestions(rootId)
+    await this.ledger.reset(rootId)
     let root = this.ctx.agents.get(rootId)
     if (!root) {
       try {
@@ -111,10 +143,16 @@ export class Supervisor {
         text: [
           'Supervisor 提醒',
           '',
-          '团队账本完整性校验失败。',
+          '团队账本完整性校验失败，本次团队工作已经终止。',
           `原因：${error.message}`,
-          '当前团队任务已停止，Supervisor 不会继续巡检或唤醒团队成员。',
-          '账本现场已保留，没有自动清账或重放旧任务。',
+          '所有运行中的团队 Agent 已经停止，团队账本已经恢复到空白状态，旧任务不会重放。',
+          '',
+          '请基于当前 Session 中已经确认的进度向用户说明：',
+          '- 已经完成或确认的内容；',
+          '- 尚未完成或无法确认的部分；',
+          '- 本次团队工作已经停止。',
+          '',
+          '然后询问用户下一步要做什么。',
         ].join('\n'),
       }],
       source: {
@@ -156,12 +194,13 @@ export class Supervisor {
       if (this.disposed) return
       if (archived.has(id)) continue
       if (state.role !== 'architect' || state.activeTask !== true || state.team.state !== 'ready') continue
-      if (!this.hasTeamCredits(SessionId(id))) continue
       try {
+        this.ledger.assertValid(SessionId(id))
+        if (!this.hasTeamCredits(SessionId(id))) continue
         await this.inspectTeam(SessionId(id), state)
       } catch (error: unknown) {
         if (error instanceof LedgerError) {
-          this.ctx.logger.error(`arch-team supervisor stopped for unbalanced team ${id}: ${error.message}`)
+          this.ctx.logger.error(`arch-team supervisor stopped for invalid team ledger ${id}: ${error.message}`)
           await this.stopCorruptTeam(SessionId(id), error)
           continue
         }

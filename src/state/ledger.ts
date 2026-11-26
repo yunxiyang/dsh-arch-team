@@ -15,6 +15,8 @@ const routes = new Set([
   'reviewer:commander',
 ])
 
+const singleOpenChannels = new Set(['work', 'question', 'task'])
+
 const keyOf = (entry: Pick<LedgerEntry, 'node' | 'peer' | 'channel'>) =>
   `${entry.node}:${entry.peer}:${entry.channel}`
 
@@ -46,6 +48,20 @@ export class LedgerService {
     })
   }
 
+  async reset(rootId: SessionId): Promise<Ledger | null> {
+    return this.store.withTeamLock(rootId, async tx => {
+      const current = tx.readLedger(rootId)
+      if (!current) return null
+      const next: Ledger = {
+        ...current,
+        revision: current.revision + 1,
+        entries: current.entries.map(entry => ({ ...entry, balance: 0 })),
+      }
+      await tx.updateLedger(rootId, () => next)
+      return next
+    })
+  }
+
   read(rootId: SessionId): Ledger | null {
     return this.store.readLedger(rootId)
   }
@@ -70,7 +86,9 @@ export class LedgerService {
 
   assertValid(rootId: SessionId): void {
     const ledger = this.read(rootId)
-    if (ledger) this.assertBalanced(ledger)
+    if (!ledger) return
+    this.assertBalanced(ledger)
+    this.assertSingleOpen(ledger)
   }
 
   assertSettled(rootId: SessionId): void {
@@ -106,6 +124,17 @@ export class LedgerService {
     }
     if (total !== 0) {
       throw new LedgerError(`Ledger ${ledger.rootSessionId}: total balance is ${total}`, 'ARCH_LEDGER_UNBALANCED')
+    }
+  }
+
+  private assertSingleOpen(ledger: Ledger): void {
+    const multiple = ledger.entries.find(entry => singleOpenChannels.has(entry.channel)
+      && Math.abs(entry.balance) > 1)
+    if (multiple) {
+      throw new LedgerError(
+        `Ledger ${ledger.rootSessionId}: ${keyOf(multiple)} has ${multiple.balance} open interactions`,
+        'ARCH_LEDGER_MULTIPLE',
+      )
     }
   }
 

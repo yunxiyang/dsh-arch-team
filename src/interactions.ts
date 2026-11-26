@@ -40,6 +40,7 @@ export class Interactions {
     } else if (!['ask', 'reply', 'report', 'blocked'].includes(input.kind)) {
       throw new TeamError(`commander cannot send ${input.kind}`, 'ARCH_ROLE_MISMATCH')
     }
+    if (team.role === 'commander' || input.kind !== 'work') this.assertActive(team)
     const from: LedgerNode = team.role
     const to: LedgerNode = team.role === 'architect' ? 'commander' : 'architect'
     if (team.role === 'architect' && input.kind === 'work') {
@@ -67,6 +68,7 @@ export class Interactions {
     if (!exec.agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
     const team = await this.teams.contextOf(exec.agent)
     if (team.role !== 'commander') throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
+    this.assertActive(team)
     if (input.target === 'commander') throw new TeamError('delegate target must be a specialist', 'ARCH_BAD_REFERENCE')
     const target = SessionId(team.members[input.target].childId)
     if (this.ledger.balance(team.rootId, input.target, 'commander', 'task') > 0) {
@@ -97,6 +99,7 @@ export class Interactions {
     if (!['explorer', 'executor', 'reviewer'].includes(team.role)) {
       throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
     }
+    this.assertActive(team)
     const commanderId = SessionId(team.members.commander.childId)
     if (this.questions.has(exec.agent.id)) throw new TeamError('A question is already waiting for commander', 'ARCH_BAD_REFERENCE')
     const waiter = Promise.withResolvers<string>()
@@ -120,6 +123,7 @@ export class Interactions {
     if (!['explorer', 'executor', 'reviewer'].includes(team.role)) {
       throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
     }
+    this.assertActive(team)
     const commanderId = SessionId(team.members.commander.childId)
     if (this.ledger.balance(team.rootId, team.role, 'commander', 'task') <= 0) {
       throw new TeamError(`No open task from commander to ${team.role}`, 'ARCH_LEDGER_NO_DEBT')
@@ -134,6 +138,7 @@ export class Interactions {
     if (!['explorer', 'executor', 'reviewer'].includes(team.role)) {
       throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
     }
+    this.assertActive(team)
     const commanderId = SessionId(team.members.commander.childId)
     if (this.ledger.balance(team.rootId, team.role, 'commander', 'task') <= 0) {
       throw new TeamError(`No open task from commander to ${team.role}`, 'ARCH_LEDGER_NO_DEBT')
@@ -147,6 +152,7 @@ export class Interactions {
     if (!exec.agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
     const team = await this.teams.contextOf(exec.agent)
     if (team.role !== 'commander') throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
+    this.assertActive(team)
     if (input.target === 'commander') throw new TeamError('member_reply target must be a specialist', 'ARCH_BAD_REFERENCE')
     const target = SessionId(team.members[input.target].childId)
     const question = this.questions.get(target)
@@ -188,6 +194,18 @@ export class Interactions {
     }
   }
 
+  cancelQuestions(rootId: SessionIdType): void {
+    const state = this.store.read(rootId)
+    if (state?.role !== 'architect' || state.team.state !== 'ready') return
+    for (const member of Object.values(state.team.members)) {
+      const sessionId = SessionId(member.childId)
+      const waiter = this.questions.get(sessionId)
+      if (!waiter) continue
+      this.questions.delete(sessionId)
+      waiter.reject(new TeamError('Team work stopped', 'ARCH_STOPPED'))
+    }
+  }
+
   async recordUserInput(agent: Agent, count: number): Promise<void> {
     if (count <= 0) return
     const state = this.store.read(agent.session)
@@ -221,6 +239,12 @@ export class Interactions {
       if (current?.role !== 'architect') throw new TeamError(`Missing architect state ${rootId}`, 'ARCH_STATE_MISSING')
       return { ...current, revision: current.revision + 1, activeTask: active }
     }))
+  }
+
+  private assertActive(team: Team): void {
+    if (team.root.activeTask !== true) {
+      throw new TeamError(`Team ${team.rootId}: no active work`, 'ARCH_WORK_NOT_FOUND')
+    }
   }
 
   private async sendText(agent: Agent, target: SessionIdType, text: string, signal: AbortSignal): Promise<void> {

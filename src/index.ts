@@ -19,8 +19,10 @@ export async function apply(ctx: Context): Promise<void> {
   const store = await StateStore.open(ctx)
   const team = new TeamService(ctx, store)
   const ledger = new LedgerService(store)
-  const supervisor = new Supervisor(ctx, store, ledger, team)
+  const interactionsRef: { current?: Interactions } = {}
+  const supervisor = new Supervisor(ctx, store, ledger, team, rootId => interactionsRef.current?.cancelQuestions(rootId))
   const interactions = new Interactions(ctx, store, team, ledger, rootId => supervisor.stopTeam(rootId))
+  interactionsRef.current = interactions
   watchLedgerState(ctx, store, ledger)
   supervisor.start()
   const disposers = new Map<Agent, () => void>()
