@@ -42,6 +42,14 @@ export class Interactions {
     }
     const from: LedgerNode = team.role
     const to: LedgerNode = team.role === 'architect' ? 'commander' : 'architect'
+    if (team.role === 'architect' && input.kind === 'supplement') {
+      if (team.root.activeTask !== true
+        || this.ledger.balance(team.rootId, from, to, 'work') <= 0) {
+        throw new TeamError(`No open work to supplement for ${team.rootId}`, 'ARCH_LEDGER_NO_DEBT')
+      }
+      await this.sendText(exec.agent, SessionId(target), `Team supplement\n\n${input.content}`, exec.signal)
+      return { accepted: true as const }
+    }
     const channel = this.handoffChannel(team.rootId, from, to, team.role, input.kind)
     await this.sendText(exec.agent, SessionId(target), `Team ${input.kind}\n\n${input.content}`, exec.signal)
     await this.ledger.record(team.rootId, from, to, channel)
@@ -215,10 +223,11 @@ export class Interactions {
     kind: Handoff,
   ): LedgerChannel {
     if (kind === 'ask') return 'question'
-    if (kind === 'work' || kind === 'supplement') {
+    if (kind === 'work') {
       if (role !== 'architect') throw new TeamError(`${role} cannot account ${kind}`, 'ARCH_ROLE_MISMATCH')
       return 'work'
     }
+    if (kind === 'supplement') throw new TeamError('supplement is delivered without ledger accounting', 'ARCH_BAD_CALL')
     if (kind === 'report' || kind === 'blocked') {
       if (role !== 'commander') throw new TeamError(`${role} cannot account ${kind}`, 'ARCH_ROLE_MISMATCH')
       if (this.ledger.balance(rootId, from, to, 'work') <= 0) {

@@ -113,6 +113,8 @@ blocked
 
 工具参数只暴露当前调用角色允许的 kind。
 
+`supplement` 只在架构师当前存在开放 `work` 时使用。它把补充要求作为 steer 消息送到指挥官，不产生新的 `work`，不改变 `activeTask`，也不终止当前工作。
+
 指挥官到专业成员：
 
 ```text

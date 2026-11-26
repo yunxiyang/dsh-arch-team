@@ -17,7 +17,7 @@ export function installTeamTools(agent: Agent, role: Role, interactions: Interac
     tools.push(defineTool({
       name: 'team_handoff',
       description: role === 'architect'
-        ? '向指挥官发起工作、补充、提问或回复。content 是指挥官实际收到的内容，需要提交正文时把完整正文放在 content。work 发起新工作，supplement 补充当前工作，ask 发起问题，reply 回答开放问题；当前没有开放 question 时，reply 用于回应并结清当前 work。'
+        ? '向指挥官发起工作、补充、提问或回复。content 是指挥官实际收到的内容，需要提交正文时把完整正文放在 content。work 发起新工作；supplement 只在当前 work 开放时追加要求；ask 发起问题；reply 回答开放问题，当前没有开放 question 时用于回应并结清当前 work。'
         : '向架构师提问、回复、交付或说明阻塞。content 是架构师实际收到的内容，交付正文放在 content。ask 发起问题，reply 回答开放问题，report 或 blocked 终结当前工作。',
       parameters: { kind: { ...text, enum: role === 'architect' ? architectHandoffKinds : commanderHandoffKinds, required: true },
         content: { ...text, required: true } },
