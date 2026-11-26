@@ -45,8 +45,8 @@ export class Interactions {
     const to: LedgerNode = team.role === 'architect' ? 'commander' : 'architect'
     if (team.role === 'architect' && input.kind === 'work') {
       const openWork = this.ledger.balance(team.rootId, from, to, 'work') > 0
-      if (team.root.activeTask === true || openWork) {
-        throw new TeamError(`A team work is already active for ${team.rootId}; use supplement`, 'ARCH_LEDGER_OPEN')
+      if (openWork) {
+        throw new TeamError(`An open work already exists for ${team.rootId}; use supplement`, 'ARCH_LEDGER_OPEN')
       }
     }
     if (team.role === 'architect' && input.kind === 'supplement') {
@@ -172,6 +172,13 @@ export class Interactions {
     await this.setActiveTask(team.rootId, false)
   }
 
+  async waitingUser(exec: ToolRunContext): Promise<void> {
+    if (!exec.agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
+    const team = await this.teams.contextOf(exec.agent)
+    if (team.role !== 'architect') throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
+    await this.setWaitingUser(team.rootId, true)
+  }
+
   async stop(exec: ToolRunContext, reason: string) {
     if (!exec.agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
     const team = await this.teams.contextOf(exec.agent)
@@ -189,9 +196,16 @@ export class Interactions {
     return {
       role: team.role,
       activeTask: team.root.activeTask === true,
+      waitingUser: team.root.waitingUser === true,
       total: this.ledger.total(team.rootId),
       entries: this.ledger.entries(team.rootId),
     }
+  }
+
+  async clearWaitingUser(agent: Agent): Promise<void> {
+    const state = this.store.read(agent.session)
+    if (state?.role !== 'architect' || state.waitingUser !== true) return
+    await this.setWaitingUser(SessionId(state.rootSessionId), false)
   }
 
   cancelQuestions(rootId: SessionIdType): void {
@@ -237,7 +251,14 @@ export class Interactions {
   private async setActiveTask(rootId: SessionIdType, active: boolean): Promise<void> {
     await this.store.withTeamLock(rootId, tx => tx.update(rootId, current => {
       if (current?.role !== 'architect') throw new TeamError(`Missing architect state ${rootId}`, 'ARCH_STATE_MISSING')
-      return { ...current, revision: current.revision + 1, activeTask: active }
+      return { ...current, revision: current.revision + 1, activeTask: active, waitingUser: active ? current.waitingUser : false }
+    }))
+  }
+
+  private async setWaitingUser(rootId: SessionIdType, waiting: boolean): Promise<void> {
+    await this.store.withTeamLock(rootId, tx => tx.update(rootId, current => {
+      if (current?.role !== 'architect') throw new TeamError(`Missing architect state ${rootId}`, 'ARCH_STATE_MISSING')
+      return { ...current, revision: current.revision + 1, waitingUser: waiting }
     }))
   }
 

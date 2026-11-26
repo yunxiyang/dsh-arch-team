@@ -116,7 +116,7 @@ export class TeamService {
     await this.ctx.agentTeams.setEnabled(agent, true, signal)
     await this.store.withTeamLock(agent.id, tx => tx.update(agent.session, () => ({
       schemaVersion: 1, revision: 1, rootSessionId: agent.id, sessionId: agent.id,
-      role: 'architect', activeTask: false, team: { state: 'initializing', members: {} },
+      role: 'architect', activeTask: false, waitingUser: false, team: { state: 'initializing', members: {} },
     })))
   }
 
@@ -134,7 +134,7 @@ export class TeamService {
       await this.ctx.agentTeams.setEnabled(root, true, signal)
       await this.store.withTeamLock(root.id, tx => tx.update(root.session, () => ({
         schemaVersion: 1, revision: 1, rootSessionId: root.id, sessionId: root.id,
-        role: 'architect', activeTask: false, team: { state: 'initializing', members: {} },
+        role: 'architect', activeTask: false, waitingUser: false, team: { state: 'initializing', members: {} },
       })))
     }
     const team = this.rootSnapshot(root).team

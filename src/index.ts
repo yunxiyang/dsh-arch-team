@@ -103,7 +103,7 @@ export async function apply(ctx: Context): Promise<void> {
     }
     return next()
   }, { prepend: true })
-  ctx.on('agent/pre-step', async ({ agent, messages, signal }, next) => {
+  ctx.on('agent/pre-step', async ({ agent, messages, signal, step }, next) => {
     const firstTurn = ctx.agents.turnBoundaryOf(agent.session).lastTurn === 0
     await alignComposition(agent)
     const role = configure(agent)
@@ -132,6 +132,7 @@ export async function apply(ctx: Context): Promise<void> {
         && message.content.some(block => block.type === 'text' && block.text.trim().length > 0))
       await interactions.recordUserInput(agent, userInputs.length)
     }
+    if (role === 'architect' && step === 1) await interactions.clearWaitingUser(agent)
     return next()
   })
   ctx.on('agent/turn-stopping', async ({ agent, turn }) => {

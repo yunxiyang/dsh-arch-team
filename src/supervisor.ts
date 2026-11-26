@@ -116,7 +116,7 @@ export class Supervisor {
     if (state?.role !== 'architect' || state.activeTask !== true) return
     await this.store.withTeamLock(rootId, tx => tx.update(rootId, current => {
       if (current?.role !== 'architect') throw new Error(`Team ${rootId}: missing architect state`)
-      return { ...current, revision: current.revision + 1, activeTask: false }
+      return { ...current, revision: current.revision + 1, activeTask: false, waitingUser: false }
     }))
   }
 
@@ -196,7 +196,10 @@ export class Supervisor {
       if (state.role !== 'architect' || state.activeTask !== true || state.team.state !== 'ready') continue
       try {
         this.ledger.assertValid(SessionId(id))
-        if (!this.hasTeamCredits(SessionId(id))) continue
+        if (!this.hasTeamCredits(SessionId(id))) {
+          await this.inspectArchitectIdle(SessionId(id), state)
+          continue
+        }
         await this.inspectTeam(SessionId(id), state)
       } catch (error: unknown) {
         if (error instanceof LedgerError) {
@@ -223,6 +226,45 @@ export class Supervisor {
       if (this.credits(rootId, role).length === 0) continue
       await this.wake(agent, root, rootId, role)
     }
+  }
+
+  private async inspectArchitectIdle(rootId: SessionId, state: ArchitectSnapshot): Promise<void> {
+    if (state.activeTask !== true || state.waitingUser === true) return
+    if (this.ledger.entries(rootId).some(entry => entry.balance !== 0)) return
+    let root = this.ctx.agents.get(rootId)
+    if (root?.status === 'running') return
+    if (root && (root.inbox.nextTurn.length > 0 || root.inbox.nextStep.length > 0)) return
+    if (!root) {
+      try {
+        root = await this.ensureRoot(rootId)
+      } catch (error: unknown) {
+        this.ctx.logger.error(`arch-team supervisor could not inspect idle architect ${rootId}: ${String(error)}`)
+        return
+      }
+    }
+    if (root.status === 'running' || root.inbox.nextTurn.length > 0 || root.inbox.nextStep.length > 0) return
+    root.followup(createUserMessage({
+      content: [{
+        type: 'text',
+        text: [
+          'Supervisor 提醒',
+          '',
+          '团队工作仍处于活动状态，但当前没有开放的团队交互，也没有登记等待用户。',
+          '',
+          '请通过工具明确本次 turn 的结束方式：',
+          '- 工作已经完成：调用 team_finish；',
+          '- 需要用户输入：调用 waiting_user 后结束当前 turn；',
+          '- 还需要团队执行：发起相应的团队交互。',
+        ].join('\n'),
+      }],
+      source: {
+        kind: 'arch-team-supervisor',
+        form: 'notice',
+        summary: 'Architect turn ended without a valid waiting state',
+        rootSessionId: rootId,
+      },
+    }))
+    this.ctx.logger.warn(`arch-team supervisor requested a valid waiting state from architect ${rootId}`)
   }
 
   private async ensureRoot(rootId: SessionId): Promise<Agent> {

@@ -102,6 +102,12 @@ ask
 reply
 ```
 
+架构师专用的用户等待工具：
+
+```text
+waiting_user
+```
+
 指挥官允许的 kind：
 
 ```text
@@ -115,7 +121,9 @@ blocked
 
 `supplement` 只在架构师当前存在开放 `work` 时使用。它把补充要求作为 steer 消息送到指挥官，不产生新的 `work`，不改变 `activeTask`，也不终止当前工作。
 
-架构师发起新的 `work` 前，当前不能已经有活动团队工作或开放的 architect↔commander `work`。指挥官向专业成员 `delegate` 前，目标成员不能有开放 `task`，也不能有等待回答的 `question`；否则必须先用 `report_close` 或 `member_reply` 收口。
+架构师发起新的 `work` 前，当前不能已经有开放的 architect↔commander `work`；`activeTask` 仍为 true 表示团队会话仍活动，不阻止开始下一项 `work`。指挥官向专业成员 `delegate` 前，目标成员不能有开放 `task`，也不能有等待回答的 `question`；否则必须先用 `report_close` 或 `member_reply` 收口。
+
+`waiting_user` 登记架构师当前在等待用户输入。下一次架构师 loop 启动时，这个标记由插件自动清除；它不产生团队账本交互。
 
 指挥官到专业成员：
 
@@ -255,9 +263,12 @@ Supervisor 不扫描 `user` 通道，也不因为用户节点余额唤醒架构�
 
 ```text
 activeTask: boolean
+waitingUser: boolean
 ```
 
 它只表示团队工作是否活动。
+
+`waitingUser` 表示架构师已经登记等待用户输入。它是架构师非 loop 状态的合法出口之一。
 
 团队交互全部归零不代表架构师必须自动关闭任务。是否完成由架构师判断。
 
@@ -271,6 +282,7 @@ activeTask: boolean
 要求 activeTask = true
 要求 work / question / task 已经结清
 设置 activeTask = false
+设置 waitingUser = false
 ```
 
 存在未闭合团队交互时显式报错。
@@ -284,6 +296,7 @@ activeTask: boolean
 ```text
 要求 activeTask = true
 设置 activeTask = false
+设置 waitingUser = false
 取消正在运行的指挥官和专业成员
 停止 Supervisor 后续巡检
 ```
@@ -331,6 +344,17 @@ work
 question
 task
 ```
+
+另外检查架构师是否处于非法静默：
+
+```text
+activeTask = true
+waitingUser = false
+整个团队账本所有 entries = 0
+架构师不在 loop
+```
+
+命中时注入工具收口提醒。
 
 ### 8.4 判断
 
@@ -413,6 +437,8 @@ ledgers
 ```
 
 `sessions` 保存角色、根、成员目录和架构师 `activeTask`。
+
+还保存架构师的 `waitingUser` 标记。
 
 `ledgers` 保存团队账本。
 

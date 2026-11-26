@@ -37,6 +37,15 @@ export function installTeamTools(agent: Agent, role: Role, interactions: Interac
         return { accepted: true }
       },
     }), defineTool({
+      name: 'waiting_user',
+      description: '登记当前 turn 结束时在等待用户输入。下一次架构师 loop 启动时自动清除。需要在团队工作仍未结束时向用户提问、并准备结束当前 turn 时调用。',
+      parameters: {},
+      output: { schema: accepted, render: (_args, value) => json(value) },
+      async execute(_args, exec) {
+        await interactions.waitingUser(exec)
+        return { accepted: true }
+      },
+    }), defineTool({
       name: 'team_stop',
       description: '用户要求终止当前团队任务，或任务需要中途停止时调用。即使仍有未完成交互，也会结束团队任务并停止后续巡检。',
       parameters: { reason: { ...text, required: true } },
@@ -119,7 +128,7 @@ export function installTeamTools(agent: Agent, role: Role, interactions: Interac
 
   tools.push(defineTool({
     name: 'team_status',
-    description: '读取当前角色和团队账本。entries 按 node、peer、channel 展示余额：+1 表示 node 收到交互、待处理或待回应；-1 表示 node 已发出交互、等待 peer；0 表示已结清。total 是全团队总和，账本完整时恒为 0。channel 中 work 是架构师与指挥官的工作交接，question 是提问与答复，task 是委派与终结交付，user 是用户与架构师对话。',
+    description: '读取当前角色和团队账本。activeTask 表示团队活动期，waitingUser 表示架构师已登记等待用户输入。entries 按 node、peer、channel 展示余额：+1 表示 node 收到交互、待处理或待回应；-1 表示 node 已发出交互、等待 peer；0 表示已结清。total 是全团队总和，账本完整时恒为 0。channel 中 work 是架构师与指挥官的工作交接，question 是提问与答复，task 是委派与终结交付，user 是用户与架构师对话。',
     parameters: {},
     output: { schema: { type: 'object', additionalProperties: true, properties: {} }, render: (_args, value) => json(value) },
     execute: (_args, exec) => interactions.status(exec),

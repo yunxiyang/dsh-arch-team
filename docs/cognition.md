@@ -38,7 +38,9 @@ dsh-arch-team 是一个运行在 DeepSeek Harness 上的固定团队插件。
 
 架构师在当前 work 存在时可以用 `team_handoff(kind=supplement)` 追加要求；它只发送补充消息，不建立新的 work，也不改变活动任务。
 
-新的 work 只在一项团队工作没有开放时发起。指挥官向成员分派前，目标成员必须没有开放 task，也没有等待中的 question。
+新的 work 只要求当前没有开放的 work；`activeTask=true` 表示团队会话仍活动，不阻止开始下一项 work。指挥官向成员分派前，目标成员必须没有开放 task，也没有等待中的 question。
+
+架构师需要用户回答时，用 `waiting_user` 登记等待；下一次架构师 loop 启动时插件自动清除这个标记。
 
 成员中途提问是同步工具调用。`ask_commander` 等待指挥官 `member_reply`，随后原调用继续。
 
@@ -110,10 +112,14 @@ activeTask
 
 它只表示当前团队工作是否仍处于活动期。
 
+架构师还可以登记 `waitingUser`，表示当前在等待用户输入。
+
 两种结束方式：
 
 - `team_finish`：任务正常完成，要求团队通道已经结清。
 - `team_stop`：用户要求中途终止，允许账本仍有未闭合交互。
+
+`team_finish` 和 `team_stop` 都会清除 `waitingUser`。
 
 `team_stop` 会停止团队任务并取消正在运行的成员，不会清空账本。
 
@@ -145,6 +151,7 @@ Supervisor 处理正常运行之外的停止：
 - 指挥官按 `work/question/task` 的节点净余额判断，净余额为正才唤醒；
 - 只有负数余额的节点在等待对端，不唤醒；
 - `user` 通道不参与 Supervisor 唤醒；
+- 架构师 idle、`activeTask=true`、`waitingUser=false` 且整个团队账本所有 entries 为 0 时，注入收口提醒；
 - 欠账未清除时允许重复唤醒；
 - Supervisor 提醒本身不产生团队交互，也不修改账本。
 
