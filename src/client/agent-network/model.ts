@@ -22,6 +22,7 @@ export interface AgentNetworkNode {
   percent: number | null
   parts: AgentNetworkPart[]
   billed: number
+  ledgerBalance: number
   durationMs: number
   steps: number
 }
@@ -30,6 +31,7 @@ export type AgentNetworkRuntimeState = 'idle' | 'running' | 'waiting'
 
 export interface AgentNetworkLiveState {
   activeTask: boolean
+  total: number
   entries: {
     node: string
     peer: string
@@ -52,6 +54,7 @@ export interface AgentNetworkEdge {
 export interface AgentNetworkForest {
   nodes: AgentNetworkNode[]
   edges: AgentNetworkEdge[]
+  ledgerTotal: number
 }
 
 const CATEGORY_COLORS: Record<AgentNetworkCategory, string> = {
@@ -265,6 +268,7 @@ export function agentNetworkFromSnapshot(snapshot: unknown, currentId: string | 
       depth,
       family,
       running,
+      ledgerBalance: 0,
       completed,
       current: id === currentId,
       runtimeState: running ? 'running' : 'idle',
@@ -279,6 +283,7 @@ export function agentNetworkFromSnapshot(snapshot: unknown, currentId: string | 
   return {
     nodes,
     edges,
+    ledgerTotal: 0,
   }
 }
 
@@ -295,21 +300,30 @@ export function applyAgentNetworkState(
   }
   return {
     ...forest,
+    ledgerTotal: live.total,
     nodes: forest.nodes.map((node) => {
+      const role = roles.get(node.id)
+      const ledgerBalance = role === undefined
+        ? 0
+        : live.entries
+          .filter(entry => entry.node === role && entry.channel !== 'user')
+          .reduce((sum, entry) => sum + entry.balance, 0)
       if (!live.activeTask) {
         return {
           ...node,
+          label: role ?? node.label,
+          ledgerBalance,
           running: false,
           runtimeState: 'idle',
         }
       }
-      const role = roles.get(node.id)
       const isRunning = running.get(node.id) === true || node.running
       const waiting = role !== undefined && live.entries.some(entry =>
         entry.node === role && entry.balance < 0 && entry.channel !== 'user')
       return {
         ...node,
         label: role ?? node.label,
+        ledgerBalance,
         running: isRunning,
         runtimeState: isRunning ? 'running' : waiting ? 'waiting' : 'idle',
       }

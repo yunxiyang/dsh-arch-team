@@ -137,6 +137,7 @@ function liveStateOf(value: unknown): AgentNetworkLiveState | null {
   }
   return {
     activeTask: state.activeTask === true,
+    total: typeof state.total === 'number' ? state.total : 0,
     entries,
     agents: normalizedAgents,
   }
@@ -204,6 +205,10 @@ function stateColorOf(node: AgentNetworkNode): string {
     case 'waiting': return '#8d68d8'
     default: return '#8790a3'
   }
+}
+
+function ledgerLabelOf(value: number): string {
+  return value > 0 ? `+${value}` : String(value)
 }
 
 function pathBetween(a: Point, b: Point): string {
@@ -314,6 +319,9 @@ export function AgentNetworkCard({
         <span className="atnet-chip">{forest?.nodes.length ?? 0} 个 Agent</span>
         <span className={'atnet-chip' + (running > 0 ? ' atnet-chip-on' : '')}>{running} 个运行中</span>
         {totalTokens > 0 ? <span className="atnet-chip">上下文合计 {compactNumber(totalTokens)}</span> : null}
+        <span className={'atnet-chip' + ((forest?.ledgerTotal ?? 0) !== 0 ? ' atnet-chip-error' : '')}>
+          总账本 {forest?.ledgerTotal ?? 0}
+        </span>
         {forest !== null && forest.nodes.length > 7 ? (
           <button
             type="button"
@@ -450,6 +458,7 @@ function AgentNodeCard({
       <div className="atnet-node-metric">
         <span>{node.tokens > 0 ? compactNumber(node.tokens) : '—'}</span>
         {node.billed > 0 ? <span className="atnet-node-billed">{compactNumber(node.billed)} billed</span> : null}
+        <span className="atnet-node-ledger">账本 {ledgerLabelOf(node.ledgerBalance)}</span>
       </div>
       <div className="atnet-bar" aria-label="上下文构成">
         {total > 0 ? node.parts.map(part => (
