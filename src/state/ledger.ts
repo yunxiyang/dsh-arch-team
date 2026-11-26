@@ -1,4 +1,5 @@
 import type { SessionId } from '@deepseek-ai/dsh-session'
+import { specialistRoles } from './schema.ts'
 import type { Ledger, LedgerChannel, LedgerEntry, LedgerNode } from './schema.ts'
 import type { StateStore } from './store.ts'
 
@@ -7,12 +8,7 @@ const routes = new Set([
   'architect:user',
   'architect:commander',
   'commander:architect',
-  'commander:explorer',
-  'explorer:commander',
-  'commander:executor',
-  'executor:commander',
-  'commander:reviewer',
-  'reviewer:commander',
+  ...specialistRoles.flatMap(role => [`commander:${role}`, `${role}:commander`]),
 ])
 
 const singleOpenChannels = new Set(['work', 'question', 'task'])

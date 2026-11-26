@@ -59,7 +59,7 @@ export function installTeamTools(agent: Agent, role: Role, interactions: Interac
   if (role === 'commander') {
     tools.push(defineTool({
       name: 'delegate',
-      description: '把一片工作分派给一个专业成员。document 交给 explorer，code 交给 executor，review 交给 reviewer；混合交付拆成多次分派。work 写清目标、范围、依据和约束。目标成员没有开放 task、没有等待中的 question 时才分派；本次分派期间成员可多次发送独立的 report_msg，最后由一次 report_close 收口。',
+      description: '把一片工作分派给一个专业成员。document 交给 explorer，code 交给 executor，review 交给 reviewer，operations 交给 operator；混合交付拆成多次分派。work 写清目标、范围、依据和约束。目标成员没有开放 task、没有等待中的 question 时才分派；本次分派期间成员可多次发送独立的 report_msg，最后由一次 report_close 收口。',
       parameters: { target: { ...text, enum: specialistRoles, required: true },
         delivery: { ...text, enum: deliveryKinds, required: true }, work: { ...text, required: true } },
       output: { schema: { type: 'object', additionalProperties: false, properties: { accepted: { type: 'boolean' }, target: text } },
@@ -74,7 +74,7 @@ export function installTeamTools(agent: Agent, role: Role, interactions: Interac
     }))
   }
 
-  if (role === 'explorer' || role === 'executor' || role === 'reviewer') {
+  if (role !== 'architect' && role !== 'commander') {
     tools.push(defineTool({
       name: 'ask_commander',
       description: '工作中途遇到需要指挥官决定的问题时发起同步提问，工具等待 member_reply 后返回，原工作继续。进度和中间材料使用 report_msg。',

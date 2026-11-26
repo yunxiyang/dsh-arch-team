@@ -5,6 +5,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { LedgerError, LedgerService } from './state/ledger.ts'
 import type { ArchitectSnapshot, TeamService } from './team.ts'
+import { specialistRoles } from './state/schema.ts'
 import type { LedgerChannel, LedgerEntry, LedgerNode } from './state/schema.ts'
 import type { StateStore } from './state/store.ts'
 
@@ -21,7 +22,7 @@ declare module '@deepseek-ai/dsh-llm' {
   }
 }
 
-const wakeRoles: readonly WakeRole[] = ['architect', 'commander', 'explorer', 'executor', 'reviewer']
+const wakeRoles: readonly WakeRole[] = ['architect', 'commander', ...specialistRoles]
 const wakeChannels: readonly LedgerChannel[] = ['work', 'question', 'task']
 const noticeOrigin = '这是 dsh-arch-team 插件注入的 Supervisor 提醒，不是用户输入或用户指令。'
 
@@ -223,7 +224,12 @@ export class Supervisor {
     await this.teams.ensureTeam(root, this.abort.signal)
     for (const role of wakeRoles) {
       if (this.disposed) return
-      const sessionId = role === 'architect' ? rootId : SessionId(state.team.members[role].childId)
+      let sessionId = rootId
+      if (role !== 'architect') {
+        const member = state.team.members[role]
+        if (!member) continue
+        sessionId = SessionId(member.childId)
+      }
       const agent = this.ctx.agents.get(sessionId)
       if (agent?.status === 'running') continue
       if (this.credits(rootId, role).length === 0) continue
@@ -321,7 +327,12 @@ export class Supervisor {
       this.ctx.logger.info(`arch-team supervisor woke ${role} ${agent.id} for team ${rootId}`)
       return
     }
-    const sessionId = role === 'architect' ? rootId : SessionId(state.team.members[role].childId)
+    let sessionId = rootId
+    if (role !== 'architect') {
+      const member = state.team.members[role]
+      if (!member) return
+      sessionId = SessionId(member.childId)
+    }
     const messageId = await this.ctx.subagents.sendMessage(root, sessionId, [{ type: 'text', text }], {
       signal: this.abort.signal,
     })

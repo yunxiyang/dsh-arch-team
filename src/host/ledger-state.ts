@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { SessionId } from '@deepseek-ai/dsh-session'
+import { memberRoles } from '../state/schema.ts'
 import type { LedgerChannel, LedgerNode } from '../state/schema.ts'
 import type { StateStore } from '../state/store.ts'
 import type { LedgerService } from '../state/ledger.ts'
@@ -82,8 +83,10 @@ async function snapshotOf(
     },
   }
   if (root.team.state === 'ready') {
-    for (const role of ['commander', 'explorer', 'executor', 'reviewer'] as const) {
-      const childId = root.team.members[role].childId
+    for (const role of memberRoles) {
+      const member = root.team.members[role]
+      if (!member) continue
+      const childId = member.childId
       agents[role] = {
         sessionId: childId,
         role,

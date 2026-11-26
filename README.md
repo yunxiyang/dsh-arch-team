@@ -1,6 +1,6 @@
 # dsh-arch-team
 
-在 DSH 的普通会话中选择「架构师」后，首条用户消息初始化四个固定成员。架构师和指挥官可以双向交接，指挥官向专业成员分派工作并等待明确交付。成员可以在原工具调用中等待指挥官回答。
+在 DSH 的普通会话中选择「架构师」后，首条用户消息初始化五个固定成员。架构师和指挥官可以双向交接，指挥官向专业成员分派工作并等待明确交付。成员可以在原工具调用中等待指挥官回答。
 
 ## 本地开发
 
@@ -25,10 +25,12 @@ pnpm dsh --profile arch-team-web --host 127.0.0.1 --port 0 --no-open
 
 ## 角色工具
 
-探索者可编辑 Markdown、MDX、reStructuredText、AsciiDoc 和文本文件。执行者可编辑源码及单元测试。审查官的写入范围采用功能测试目录或文件命名，例如 `tests/functional/` 和 `example.e2e.ts`。执行者、审查官使用 `run_checks` 在宿主只读沙箱中执行检查。
+探索者可编辑 Markdown、MDX、reStructuredText、AsciiDoc 和文本文件。执行者可编辑源码及单元测试。审查官的写入范围采用功能测试目录或文件命名，例如 `tests/functional/` 和 `example.e2e.ts`。执行者、审查官使用 `run_checks` 在宿主只读沙箱中执行检查。环境操作员可读取和检索工作区，并使用 shell 操作运行环境；它不提供 `write`、`edit` 或 `run_checks`。
+
+所有 `arch-team-*` 角色 preset 都挂载与标准 preset 一致的上下文压缩组：`compaction-basic`、`command-compact` 和 `tool-result-pruner`。模型路由仍继承架构师当前选择，不在角色 preset 中重复配置。
 
 ## 右侧栏 Agent 网络
 
 插件同时提供一个可选的右侧栏 “Agent 网络” 页面。它读取当前 Session 的 Agent 家族和上下文投影，展示角色节点、父子关系、运行状态与上下文占用。实现位于 `src/client/`，与团队交互和账本逻辑分开。
 
-当前核心团队由架构师、指挥官、探索者、执行者和审查官组成。修补匠的接入安排在核心协作之后，见[开发计划](docs/plan.md)。
+当前核心团队由架构师、指挥官、探索者、执行者、审查官和环境操作员组成。

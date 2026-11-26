@@ -25,7 +25,8 @@
 └── 指挥官
     ├── 探索者
     ├── 执行者
-    └── 审查官
+    ├── 审查官
+    └── 环境操作员
 ```
 
 架构师是根 Session。指挥官和专业成员属于同一 subagent 树。
@@ -74,6 +75,16 @@
 - 审查执行者交付；
 - 不修改业务代码和文档。
 
+环境操作员：
+
+- 部署、启动、停止和重启服务；
+- 安装依赖并配置运行环境；
+- 操作用当前工具实际能够触达的机器、进程、端口、目录和日志；
+- 检查服务状态并收集运行现场；
+- 交付环境状态和实际操作结果。
+
+环境操作员可读取和检索工作区，并使用 shell 执行部署与运维命令；preset 不提供 `write`、`edit` 或 `run_checks`。项目工作区只读是当前行为边界，不是宿主级硬隔离。
+
 专业成员之间不直接交互。
 
 ## 4. 交互模型
@@ -119,6 +130,8 @@ blocked
 
 工具参数只暴露当前调用角色允许的 kind。
 
+每个 `arch-team-*` role preset 都在自己的隔离作用域中挂载标准上下文生命周期：`compaction-basic`、`command-compact` 和 `tool-result-pruner`。模型路由继续继承架构师当前请求，不在角色 preset 中复制模型、`contextWindow` 或 `maxTokens`。
+
 `supplement` 只在架构师当前存在开放 `work` 时使用。它把补充要求作为 steer 消息送到指挥官，不产生新的 `work`，不改变 `activeTask`，也不终止当前工作。
 
 架构师发起新的 `work` 前，当前不能已经有开放的 architect↔commander `work`；`activeTask` 仍为 true 表示团队会话仍活动，不阻止开始下一项 `work`。指挥官向专业成员 `delegate` 前，目标成员不能有开放 `task`，也不能有等待回答的 `question`；否则必须先用 `report_close` 或 `member_reply` 收口。
@@ -129,6 +142,7 @@ blocked
 document -> explorer
 code     -> executor
 review   -> reviewer
+operations -> operator
 ```
 
 不匹配的组合直接拒绝，混合交付拆成多次分派。每次下发任务时，任务消息同时带上目标成员的接收边界：成员发现任务内容实际属于其他角色或混合交付时，用 `report_close(kind=failure)` 退回并说明正确承接角色。

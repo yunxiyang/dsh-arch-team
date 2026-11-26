@@ -6,7 +6,7 @@ import type {} from '@deepseek-ai/dsh-agent-team'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-query'
 import type {} from '@deepseek-ai/dsh-subagent'
-import { memberRoles, type MemberRole, type Snapshot } from './state/schema.ts'
+import { memberRoles, specialistRoles, type MemberRole, type Snapshot } from './state/schema.ts'
 import { StateStore } from './state/store.ts'
 import { presetId } from './roles.ts'
 import type { Role } from './roles.ts'
@@ -59,7 +59,7 @@ export class TeamService {
     const rootId = this.rootIdOf(commander)
     const root = this.ctx.agents.get(rootId)
     if (!root) throw new Error(`Session ${rootId}: architect is not live`)
-    for (const role of ['explorer', 'executor', 'reviewer'] as const) {
+    for (const role of specialistRoles) {
       signal.throwIfAborted()
       await this.ensureMember(root, role, signal, commander)
     }
@@ -91,9 +91,10 @@ export class TeamService {
     const root = state.role === 'architect' ? state : await this.read(rootId)
     if (root?.role !== 'architect') throw new Error(`Session ${agent.id}: team root is not architect`)
     const expectedParent = state.role === 'architect' ? undefined : this.expectedParent(rootId, state.role)
+    const self = state.role === 'architect' ? undefined : root.team.members[state.role]
     if (root.team.state !== 'ready'
       || this.ctx.subagents.rootOf(agent).id !== rootId
-      || (state.role !== 'architect' && root.team.members[state.role].childId !== agent.id)
+      || (state.role !== 'architect' && self?.childId !== agent.id)
       || (expectedParent !== undefined && agent.session.header.parentSession !== expectedParent)) {
       throw new Error(`Session ${agent.id}: fixed team membership could not be confirmed`)
     }
@@ -139,23 +140,30 @@ export class TeamService {
     }
     const team = this.rootSnapshot(root).team
     if (team.state === 'ready') {
-      for (const role of memberRoles) await this.verifyMember(root, role, team.members[role], signal)
+      for (const role of memberRoles) {
+        const member = team.members[role]
+        if (!member) {
+          if (role === 'operator') continue
+          throw new Error(`Session ${root.id}: ready team is missing ${role}`)
+        }
+        await this.verifyMember(root, role, member, signal)
+      }
       return
     }
     await this.ensureMember(root, 'commander', signal)
-    for (const role of ['explorer', 'executor', 'reviewer'] as const) {
+    for (const role of specialistRoles) {
       signal.throwIfAborted()
       await this.ensureMember(root, role, signal)
     }
     await this.store.withTeamLock(root.id, tx => tx.update(root.session, previous => {
       if (previous?.role !== 'architect') throw new Error(`Session ${root.id}: missing initialization state`)
-      const { commander, explorer, executor, reviewer } = previous.team.members
-      const members = { commander: this.complete(commander), explorer: this.complete(explorer), executor: this.complete(executor), reviewer: this.complete(reviewer) }
+      const members = {} as ReadyTeam['members']
+      for (const role of memberRoles) members[role] = this.complete(previous.team.members[role])
       return { ...previous, revision: previous.revision + 1, team: { state: 'ready', members } }
     }))
   }
 
-  private complete(member: { childId: string; messageId?: string } | undefined): ReadyTeam['members'][MemberRole] {
+  private complete(member: { childId: string; messageId?: string } | undefined): { childId: string; messageId: string } {
     if (!member?.messageId) throw new Error('A fixed member is missing its initialization receipt')
     return { childId: member.childId, messageId: member.messageId }
   }
@@ -220,7 +228,7 @@ export class TeamService {
     return true
   }
 
-  private async verifyMember(root: Agent, role: MemberRole, member: ReadyTeam['members'][MemberRole], signal: AbortSignal): Promise<void> {
+  private async verifyMember(root: Agent, role: MemberRole, member: { childId: string; messageId: string }, signal: AbortSignal): Promise<void> {
     const childId = SessionId(member.childId)
     if (!await this.findMember(root, role, childId, signal)) throw new Error(`Session ${root.id}: missing ${role} catalog entry ${childId}`)
     const stored = await this.store.readStored(childId)

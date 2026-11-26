@@ -2,23 +2,24 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain'
 import { z } from 'zod'
 
-export const memberRoles = ['commander', 'explorer', 'executor', 'reviewer'] as const
+export const specialistRoles = ['explorer', 'executor', 'reviewer', 'operator'] as const
+export type SpecialistRole = (typeof specialistRoles)[number]
+export const memberRoles = ['commander', ...specialistRoles] as const
 export const memberRoleSchema = z.enum(memberRoles)
 export type MemberRole = z.infer<typeof memberRoleSchema>
 
 export const handoffKinds = ['work', 'supplement', 'ask', 'reply', 'report', 'blocked'] as const
 export const architectHandoffKinds = ['work', 'supplement', 'ask', 'reply'] as const
 export const commanderHandoffKinds = ['ask', 'reply', 'report', 'blocked'] as const
-export const specialistRoles = ['explorer', 'executor', 'reviewer'] as const
-export const deliveryKinds = ['document', 'code', 'review'] as const
-export type SpecialistRole = (typeof specialistRoles)[number]
+export const deliveryKinds = ['document', 'code', 'review', 'operations'] as const
 export type DeliveryKind = (typeof deliveryKinds)[number]
 export const deliveryOwners: Readonly<Record<DeliveryKind, SpecialistRole>> = {
   document: 'explorer',
   code: 'executor',
   review: 'reviewer',
+  operations: 'operator',
 }
-export const ledgerNodes = ['user', 'architect', 'commander', 'explorer', 'executor', 'reviewer'] as const
+export const ledgerNodes = ['user', 'architect', ...memberRoles] as const
 export const ledgerChannels = ['work', 'question', 'task', 'user'] as const
 export const ledgerNodeSchema = z.enum(ledgerNodes)
 export const ledgerChannelSchema = z.enum(ledgerChannels)
@@ -35,7 +36,7 @@ const initializingTeam = z.strictObject({
 })
 const readyTeam = z.strictObject({
   state: z.literal('ready'),
-  members: z.record(memberRoleSchema, readyMember),
+  members: z.partialRecord(memberRoleSchema, readyMember),
 })
 const base = z.object({
   schemaVersion: z.literal(1),
@@ -60,6 +61,13 @@ export const snapshotSchema = z.union([
         context.addIssue({ code: 'custom', path: ['team', 'members'], message: `Duplicate member Session ${entry.childId}` })
       }
       childIds.add(entry.childId)
+    }
+    if (state.team.state === 'ready') {
+      for (const role of memberRoles) {
+        if (role !== 'operator' && state.team.members[role] === undefined) {
+          context.addIssue({ code: 'custom', path: ['team', 'members', role], message: `Missing fixed team member ${role}` })
+        }
+      }
     }
   }
   if ((state.role === 'architect') !== (state.sessionId === state.rootSessionId)) {

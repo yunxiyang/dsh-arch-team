@@ -2,7 +2,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { SessionId, type SessionId as SessionIdType } from '@deepseek-ai/dsh-session'
-import { deliveryOwners } from './state/schema.ts'
+import { deliveryOwners, specialistRoles } from './state/schema.ts'
 import type { DeliveryKind, LedgerChannel, LedgerNode, MemberRole, SpecialistRole } from './state/schema.ts'
 import type { LedgerService } from './state/ledger.ts'
 import type { StateStore } from './state/store.ts'
@@ -15,13 +15,17 @@ const deliveryNames: Readonly<Record<DeliveryKind, string>> = {
   document: '文档',
   code: '代码与单元测试',
   review: '功能测试与审查',
+  operations: '环境操作',
 }
 
 const memberBoundaries: Readonly<Record<SpecialistRole, string>> = {
   explorer: '你的最终产物是文档。任务实际要求可执行代码、功能测试或独立审查结论时，停在这里，使用 report_close(kind=failure) 退回，并在 content 说明这属于执行者或审查官的交付。',
   executor: '你的最终产物是可执行代码与单元测试。任务实际要求文档、功能测试、端到端测试、验收测试或独立审查结论时，停在这里，使用 report_close(kind=failure) 退回，并在 content 说明这属于探索者或审查官的交付。',
   reviewer: '你的最终产物是功能测试与审查结论。任务要求修改可执行代码或撰写文档时，停在这里，使用 report_close(kind=failure) 退回，并在 content 说明这属于执行者或探索者的交付。',
+  operator: '你的最终产物是运行环境状态和实际操作结果。任务实际要求修改仓库源码、仓库配置、部署脚本、项目文档、测试或独立审查结论时，停在这里，使用 report_close(kind=failure) 退回，并在 content 说明这属于执行者、探索者或审查官的交付。',
 }
+
+const isSpecialist = (role: string): role is SpecialistRole => (specialistRoles as readonly string[]).includes(role)
 
 export class TeamError extends Error {
   constructor(message: string, readonly code: string) { super(message); this.name = 'TeamError' }
@@ -42,7 +46,7 @@ export class Interactions {
   async handoff(exec: ToolRunContext, input: { kind: Handoff; content: string }) {
     if (!exec.agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
     const team = await this.teams.contextOf(exec.agent)
-    const target = team.role === 'architect' ? team.members.commander.childId
+    const target = team.role === 'architect' ? this.member(team, 'commander').childId
       : team.role === 'commander' ? team.rootId
       : (() => { throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH') })()
     if (team.role === 'architect') {
@@ -82,7 +86,7 @@ export class Interactions {
     if (team.role !== 'commander') throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
     this.assertActive(team)
     if (input.target === 'commander') {
-      throw new TeamError('delegate 被拒绝：请选择 explorer、executor 或 reviewer 承接这次交付。', 'ARCH_BAD_REFERENCE')
+      throw new TeamError('delegate 被拒绝：请选择 explorer、executor、reviewer 或 operator 承接这次交付。', 'ARCH_BAD_REFERENCE')
     }
     const owner = deliveryOwners[input.delivery]
     if (input.target !== owner) {
@@ -91,7 +95,7 @@ export class Interactions {
         'ARCH_DELIVERY_TARGET',
       )
     }
-    const target = SessionId(team.members[input.target].childId)
+    const target = SessionId(this.member(team, input.target).childId)
     if (this.ledger.balance(team.rootId, input.target, 'commander', 'task') > 0) {
       throw new TeamError(
         `delegate 被拒绝：${input.target} 当前有未结束的分派。请等待它调用 report_close；如果它正在提问，先完成 member_reply。`,
@@ -127,11 +131,11 @@ export class Interactions {
   async askCommander(exec: ToolRunContext, input: { question: string }) {
     if (!exec.agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
     const team = await this.teams.contextOf(exec.agent)
-    if (!['explorer', 'executor', 'reviewer'].includes(team.role)) {
+    if (!isSpecialist(team.role)) {
       throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
     }
     this.assertActive(team)
-    const commanderId = SessionId(team.members.commander.childId)
+    const commanderId = SessionId(this.member(team, 'commander').childId)
     if (this.questions.has(exec.agent.id)) {
       throw new TeamError('ask_commander 被拒绝：你已有一个问题在等待回复。请等待 member_reply，或先用 report_msg 发送补充信息。', 'ARCH_BAD_REFERENCE')
     }
@@ -153,11 +157,11 @@ export class Interactions {
   async reportMessage(exec: ToolRunContext, input: { content: string }) {
     if (!exec.agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
     const team = await this.teams.contextOf(exec.agent)
-    if (!['explorer', 'executor', 'reviewer'].includes(team.role)) {
+    if (!isSpecialist(team.role)) {
       throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
     }
     this.assertActive(team)
-    const commanderId = SessionId(team.members.commander.childId)
+    const commanderId = SessionId(this.member(team, 'commander').childId)
     if (this.ledger.balance(team.rootId, team.role, 'commander', 'task') <= 0) {
       throw new TeamError(
         `report_msg 被拒绝：commander 当前没有交给 ${team.role} 未结束的分派。请等待新的 delegate。`,
@@ -171,11 +175,11 @@ export class Interactions {
   async reportClose(exec: ToolRunContext, input: { kind: 'result' | 'failure'; content: string }) {
     if (!exec.agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
     const team = await this.teams.contextOf(exec.agent)
-    if (!['explorer', 'executor', 'reviewer'].includes(team.role)) {
+    if (!isSpecialist(team.role)) {
       throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
     }
     this.assertActive(team)
-    const commanderId = SessionId(team.members.commander.childId)
+    const commanderId = SessionId(this.member(team, 'commander').childId)
     if (this.ledger.balance(team.rootId, team.role, 'commander', 'task') <= 0) {
       throw new TeamError(
         `report_close 被拒绝：commander 当前没有交给 ${team.role} 未结束的分派。请等待新的 delegate。`,
@@ -193,9 +197,9 @@ export class Interactions {
     if (team.role !== 'commander') throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
     this.assertActive(team)
     if (input.target === 'commander') {
-      throw new TeamError('member_reply 被拒绝：请选择 explorer、executor 或 reviewer。', 'ARCH_BAD_REFERENCE')
+      throw new TeamError('member_reply 被拒绝：请选择 explorer、executor、reviewer 或 operator。', 'ARCH_BAD_REFERENCE')
     }
-    const target = SessionId(team.members[input.target].childId)
+    const target = SessionId(this.member(team, input.target).childId)
     const question = this.questions.get(target)
     if (!question) {
       throw new TeamError(
@@ -258,6 +262,7 @@ export class Interactions {
     const state = this.store.read(rootId)
     if (state?.role !== 'architect' || state.team.state !== 'ready') return
     for (const member of Object.values(state.team.members)) {
+      if (!member) continue
       const sessionId = SessionId(member.childId)
       const waiter = this.questions.get(sessionId)
       if (!waiter) continue
@@ -312,6 +317,14 @@ export class Interactions {
     if (team.root.activeTask !== true) {
       throw new TeamError('当前没有进行中的团队工作。请等待架构师发起新的 work。', 'ARCH_WORK_NOT_FOUND')
     }
+  }
+
+  private member(team: Team, role: MemberRole): { childId: string; messageId: string } {
+    const member = team.members[role]
+    if (!member) {
+      throw new TeamError(`${role} 当前不在这个固定团队中。请新建团队会话后使用该成员。`, 'ARCH_STATE_MISSING')
+    }
+    return member
   }
 
   private async sendText(agent: Agent, target: SessionIdType, text: string, signal: AbortSignal): Promise<void> {
