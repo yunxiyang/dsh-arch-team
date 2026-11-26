@@ -23,6 +23,7 @@ declare module '@deepseek-ai/dsh-llm' {
 
 const wakeRoles: readonly WakeRole[] = ['architect', 'commander', 'explorer', 'executor', 'reviewer']
 const wakeChannels: readonly LedgerChannel[] = ['work', 'question', 'task']
+const noticeOrigin = '这是 dsh-arch-team 插件注入的 Supervisor 提醒，不是用户输入或用户指令。'
 
 export class Supervisor {
   private queued = false
@@ -143,6 +144,8 @@ export class Supervisor {
         text: [
           'Supervisor 提醒',
           '',
+          noticeOrigin,
+          '',
           '团队账本完整性校验失败，本次团队工作已经终止。',
           `原因：${error.message}`,
           '所有运行中的团队 Agent 已经停止，团队账本已经恢复到空白状态，旧任务不会重放。',
@@ -249,6 +252,8 @@ export class Supervisor {
         text: [
           'Supervisor 提醒',
           '',
+          noticeOrigin,
+          '',
           '团队工作仍处于活动状态，但当前没有开放的团队交互，也没有登记等待用户。',
           '',
           '请通过工具明确本次 turn 的结束方式：',
@@ -326,6 +331,8 @@ export class Supervisor {
   private notice(credits: readonly LedgerEntry[]): string {
     return [
       'Supervisor 提醒',
+      '',
+      noticeOrigin,
       '',
       '你当前已停止运行，但账本中仍有属于你的欠账：',
       '',
