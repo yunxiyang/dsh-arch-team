@@ -40,9 +40,11 @@ export class Interactions {
     } else if (!['ask', 'reply', 'report', 'blocked'].includes(input.kind)) {
       throw new TeamError(`commander cannot send ${input.kind}`, 'ARCH_ROLE_MISMATCH')
     }
+    const from: LedgerNode = team.role
+    const to: LedgerNode = team.role === 'architect' ? 'commander' : 'architect'
+    const channel = this.handoffChannel(team.rootId, from, to, team.role, input.kind)
     await this.sendText(exec.agent, SessionId(target), `Team ${input.kind}\n\n${input.content}`, exec.signal)
-    await this.ledger.record(team.rootId, team.role, team.role === 'architect' ? 'commander' : 'architect',
-      this.handoffChannel(team.role, input.kind))
+    await this.ledger.record(team.rootId, from, to, channel)
     if (team.role === 'architect' && input.kind === 'work') await this.setActiveTask(team.rootId, true)
     return { accepted: true as const }
   }
@@ -96,6 +98,9 @@ export class Interactions {
       throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
     }
     const commanderId = SessionId(team.members.commander.childId)
+    if (this.ledger.balance(team.rootId, team.role, 'commander', 'task') <= 0) {
+      throw new TeamError(`No open task from commander to ${team.role}`, 'ARCH_LEDGER_NO_DEBT')
+    }
     await this.sendText(exec.agent, commanderId, `Team ${input.kind}\n\n${input.content}`, exec.signal)
     await this.ledger.record(team.rootId, team.role, 'commander', 'task')
     return { accepted: true as const }
@@ -186,10 +191,36 @@ export class Interactions {
     await this.ctx.subagents.sendMessage(agent, target, [{ type: 'text', text }], { signal })
   }
 
-  private handoffChannel(role: 'architect' | 'commander', kind: Handoff): LedgerChannel {
-    if (kind === 'ask' || kind === 'reply') return 'question'
-    if (role === 'architect' && (kind === 'work' || kind === 'supplement')) return 'work'
-    if (role === 'commander' && (kind === 'report' || kind === 'blocked')) return 'work'
+  private handoffChannel(
+    rootId: SessionIdType,
+    from: LedgerNode,
+    to: LedgerNode,
+    role: 'architect' | 'commander',
+    kind: Handoff,
+  ): LedgerChannel {
+    if (kind === 'ask') return 'question'
+    if (kind === 'work' || kind === 'supplement') {
+      if (role !== 'architect') throw new TeamError(`${role} cannot account ${kind}`, 'ARCH_ROLE_MISMATCH')
+      return 'work'
+    }
+    if (kind === 'report' || kind === 'blocked') {
+      if (role !== 'commander') throw new TeamError(`${role} cannot account ${kind}`, 'ARCH_ROLE_MISMATCH')
+      if (this.ledger.balance(rootId, from, to, 'work') <= 0) {
+        throw new TeamError(`No open work from architect to ${role}`, 'ARCH_LEDGER_NO_DEBT')
+      }
+      return 'work'
+    }
+    if (kind === 'reply') {
+      if (role === 'commander') {
+        if (this.ledger.balance(rootId, from, to, 'question') <= 0) {
+          throw new TeamError(`No open question from architect to ${role}`, 'ARCH_LEDGER_NO_DEBT')
+        }
+        return 'question'
+      }
+      if (this.ledger.balance(rootId, from, to, 'question') > 0) return 'question'
+      if (this.ledger.balance(rootId, from, to, 'work') > 0) return 'work'
+      throw new TeamError('No open question or work for architect reply', 'ARCH_LEDGER_NO_DEBT')
+    }
     throw new TeamError(`${role} cannot account ${kind}`, 'ARCH_ROLE_MISMATCH')
   }
 }

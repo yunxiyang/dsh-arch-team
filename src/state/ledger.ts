@@ -58,6 +58,11 @@ export class LedgerService {
     return this.entries(rootId).reduce((sum, entry) => sum + entry.balance, 0)
   }
 
+  balance(rootId: SessionId, node: LedgerNode, peer: LedgerNode, channel: LedgerChannel): number {
+    return this.entries(rootId).find(entry => entry.node === node && entry.peer === peer
+      && entry.channel === channel)?.balance ?? 0
+  }
+
   hasCredit(rootId: SessionId, node: LedgerNode, peer: LedgerNode, channel: LedgerChannel): boolean {
     return this.entries(rootId).some(entry => entry.node === node && entry.peer === peer
       && entry.channel === channel && entry.balance > 0)
