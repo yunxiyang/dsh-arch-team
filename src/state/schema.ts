@@ -11,6 +11,13 @@ export const architectHandoffKinds = ['work', 'supplement', 'ask', 'reply'] as c
 export const commanderHandoffKinds = ['ask', 'reply', 'report', 'blocked'] as const
 export const specialistRoles = ['explorer', 'executor', 'reviewer'] as const
 export const deliveryKinds = ['document', 'code', 'review'] as const
+export type SpecialistRole = (typeof specialistRoles)[number]
+export type DeliveryKind = (typeof deliveryKinds)[number]
+export const deliveryOwners: Readonly<Record<DeliveryKind, SpecialistRole>> = {
+  document: 'explorer',
+  code: 'executor',
+  review: 'reviewer',
+}
 export const ledgerNodes = ['user', 'architect', 'commander', 'explorer', 'executor', 'reviewer'] as const
 export const ledgerChannels = ['work', 'question', 'task', 'user'] as const
 export const ledgerNodeSchema = z.enum(ledgerNodes)

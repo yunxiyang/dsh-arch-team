@@ -123,6 +123,16 @@ blocked
 
 架构师发起新的 `work` 前，当前不能已经有开放的 architect↔commander `work`；`activeTask` 仍为 true 表示团队会话仍活动，不阻止开始下一项 `work`。指挥官向专业成员 `delegate` 前，目标成员不能有开放 `task`，也不能有等待回答的 `question`；否则必须先用 `report_close` 或 `member_reply` 收口。
 
+`delegate` 的交付类型与成员固定对应：
+
+```text
+document -> explorer
+code     -> executor
+review   -> reviewer
+```
+
+不匹配的组合直接拒绝，混合交付拆成多次分派。每次下发任务时，任务消息同时带上目标成员的接收边界：成员发现任务内容实际属于其他角色或混合交付时，用 `report_close(kind=failure)` 退回并说明正确承接角色。
+
 `waiting_user` 登记架构师当前在等待用户输入。下一次架构师 loop 启动时，这个标记由插件自动清除；它不产生团队账本交互。
 
 指挥官到专业成员：
@@ -167,6 +177,8 @@ member_reply
 ```
 
 `report_msg` 可多次使用，每条都是独立消息，发送后由指挥官按自己的 Agent loop 处理。插件不合并、不缓存这些部分回报，也不改变账本。`report_close` 每次分派只允许一次，成功和失败都必须显式收口；最终结论或收口信息写入 `content`，不要求重复之前发送过的 `report_msg`。
+
+角色不匹配、混合交付和无法继续的任务都属于 `report_close(kind=failure)`。指挥官收到失败回报后先判断退回原因：角色不匹配时改派正确成员，混合交付时拆单，不向同一成员原样重试。
 
 ### 4.5 跨 Session 内容
 

@@ -40,6 +40,8 @@ dsh-arch-team 是一个运行在 DeepSeek Harness 上的固定团队插件。
 
 新的 work 只要求当前没有开放的 work；`activeTask=true` 表示团队会话仍活动，不阻止开始下一项 work。指挥官向成员分派前，目标成员必须没有开放 task，也没有等待中的 question。
 
+`delegate` 的交付类型与成员固定对应：document 给探索者，code 给执行者，review 给审查官。混合交付拆成多次分派。成员收到与职责不符的任务时，用 `report_close(kind=failure)` 退回并说明正确承接角色；指挥官据此重新路由。
+
 架构师需要用户回答时，用 `waiting_user` 登记等待；下一次架构师 loop 启动时插件自动清除这个标记。
 
 成员中途提问是同步工具调用。`ask_commander` 等待指挥官 `member_reply`，随后原调用继续。

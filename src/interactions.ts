@@ -2,14 +2,26 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { SessionId, type SessionId as SessionIdType } from '@deepseek-ai/dsh-session'
-import type { MemberRole } from './state/schema.ts'
-import type { LedgerChannel, LedgerNode } from './state/schema.ts'
+import { deliveryOwners } from './state/schema.ts'
+import type { DeliveryKind, LedgerChannel, LedgerNode, MemberRole, SpecialistRole } from './state/schema.ts'
 import type { LedgerService } from './state/ledger.ts'
 import type { StateStore } from './state/store.ts'
 import type { TeamService } from './team.ts'
 
 type Team = Awaited<ReturnType<TeamService['contextOf']>>
 type Handoff = 'work' | 'supplement' | 'ask' | 'reply' | 'report' | 'blocked'
+
+const deliveryNames: Readonly<Record<DeliveryKind, string>> = {
+  document: '文档',
+  code: '代码与单元测试',
+  review: '功能测试与审查',
+}
+
+const memberBoundaries: Readonly<Record<SpecialistRole, string>> = {
+  explorer: '你的最终产物是文档。任务实际要求可执行代码、功能测试或独立审查结论时，停在这里，使用 report_close(kind=failure) 退回，并在 content 说明这属于执行者或审查官的交付。',
+  executor: '你的最终产物是可执行代码与单元测试。任务实际要求文档、功能测试、端到端测试、验收测试或独立审查结论时，停在这里，使用 report_close(kind=failure) 退回，并在 content 说明这属于探索者或审查官的交付。',
+  reviewer: '你的最终产物是功能测试与审查结论。任务要求修改可执行代码或撰写文档时，停在这里，使用 report_close(kind=failure) 退回，并在 content 说明这属于执行者或探索者的交付。',
+}
 
 export class TeamError extends Error {
   constructor(message: string, readonly code: string) { super(message); this.name = 'TeamError' }
@@ -46,13 +58,13 @@ export class Interactions {
     if (team.role === 'architect' && input.kind === 'work') {
       const openWork = this.ledger.balance(team.rootId, from, to, 'work') > 0
       if (openWork) {
-        throw new TeamError(`An open work already exists for ${team.rootId}; use supplement`, 'ARCH_LEDGER_OPEN')
+        throw new TeamError('当前已有进行中的 work。请使用 supplement 追加要求，或等待这次 work 收口。', 'ARCH_LEDGER_OPEN')
       }
     }
     if (team.role === 'architect' && input.kind === 'supplement') {
       if (team.root.activeTask !== true
         || this.ledger.balance(team.rootId, from, to, 'work') <= 0) {
-        throw new TeamError(`No open work to supplement for ${team.rootId}`, 'ARCH_LEDGER_NO_DEBT')
+        throw new TeamError('当前没有可以补充的 work。请先发起 work。', 'ARCH_LEDGER_NO_DEBT')
       }
       await this.sendText(exec.agent, SessionId(target), `Team supplement\n\n${input.content}`, exec.signal)
       return { accepted: true as const }
@@ -64,19 +76,34 @@ export class Interactions {
     return { accepted: true as const }
   }
 
-  async delegate(exec: ToolRunContext, input: { target: MemberRole; delivery: 'document' | 'code' | 'review'; work: string }) {
+  async delegate(exec: ToolRunContext, input: { target: MemberRole; delivery: DeliveryKind; work: string }) {
     if (!exec.agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
     const team = await this.teams.contextOf(exec.agent)
     if (team.role !== 'commander') throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
     this.assertActive(team)
-    if (input.target === 'commander') throw new TeamError('delegate target must be a specialist', 'ARCH_BAD_REFERENCE')
+    if (input.target === 'commander') {
+      throw new TeamError('delegate 被拒绝：请选择 explorer、executor 或 reviewer 承接这次交付。', 'ARCH_BAD_REFERENCE')
+    }
+    const owner = deliveryOwners[input.delivery]
+    if (input.target !== owner) {
+      throw new TeamError(
+        `delegate 被拒绝：${deliveryNames[input.delivery]}交付由 ${owner} 承接，当前 target=${input.target}。请改为 delegate(target=${owner}, delivery=${input.delivery})。`,
+        'ARCH_DELIVERY_TARGET',
+      )
+    }
     const target = SessionId(team.members[input.target].childId)
     if (this.ledger.balance(team.rootId, input.target, 'commander', 'task') > 0) {
-      throw new TeamError(`Member ${input.target} already has an open task`, 'ARCH_LEDGER_OPEN')
+      throw new TeamError(
+        `delegate 被拒绝：${input.target} 当前有未结束的分派。请等待它调用 report_close；如果它正在提问，先完成 member_reply。`,
+        'ARCH_LEDGER_OPEN',
+      )
     }
     if (this.questions.has(target)
       || this.ledger.balance(team.rootId, 'commander', input.target, 'question') > 0) {
-      throw new TeamError(`Member ${input.target} is waiting for member_reply`, 'ARCH_QUESTION_OPEN')
+      throw new TeamError(
+        `delegate 被拒绝：${input.target} 正在等待 member_reply。请先回答它的问题，再继续当前工作。`,
+        'ARCH_QUESTION_OPEN',
+      )
     }
     await this.sendText(exec.agent, target, [
       'Team delegate',
@@ -84,6 +111,10 @@ export class Interactions {
       `交付类型：${input.delivery}`,
       '',
       input.work,
+      '',
+      '执行前核对交付边界：',
+      memberBoundaries[input.target],
+      '本任务混合了多种交付时，整包退回，请指挥官拆成多次分派。',
       '',
       '需要指挥官决定时使用 ask_commander。',
       '工作中途需要发送中间内容时，可多次使用 report_msg；每次发送一条独立消息，发送后继续当前工作。',
@@ -101,7 +132,9 @@ export class Interactions {
     }
     this.assertActive(team)
     const commanderId = SessionId(team.members.commander.childId)
-    if (this.questions.has(exec.agent.id)) throw new TeamError('A question is already waiting for commander', 'ARCH_BAD_REFERENCE')
+    if (this.questions.has(exec.agent.id)) {
+      throw new TeamError('ask_commander 被拒绝：你已有一个问题在等待回复。请等待 member_reply，或先用 report_msg 发送补充信息。', 'ARCH_BAD_REFERENCE')
+    }
     const waiter = Promise.withResolvers<string>()
     void waiter.promise.catch(() => undefined)
     this.questions.set(exec.agent.id, waiter)
@@ -126,7 +159,10 @@ export class Interactions {
     this.assertActive(team)
     const commanderId = SessionId(team.members.commander.childId)
     if (this.ledger.balance(team.rootId, team.role, 'commander', 'task') <= 0) {
-      throw new TeamError(`No open task from commander to ${team.role}`, 'ARCH_LEDGER_NO_DEBT')
+      throw new TeamError(
+        `report_msg 被拒绝：commander 当前没有交给 ${team.role} 未结束的分派。请等待新的 delegate。`,
+        'ARCH_LEDGER_NO_DEBT',
+      )
     }
     await this.sendText(exec.agent, commanderId, `Team report-msg\n\n${input.content}`, exec.signal)
     return { accepted: true as const }
@@ -141,7 +177,10 @@ export class Interactions {
     this.assertActive(team)
     const commanderId = SessionId(team.members.commander.childId)
     if (this.ledger.balance(team.rootId, team.role, 'commander', 'task') <= 0) {
-      throw new TeamError(`No open task from commander to ${team.role}`, 'ARCH_LEDGER_NO_DEBT')
+      throw new TeamError(
+        `report_close 被拒绝：commander 当前没有交给 ${team.role} 未结束的分派。请等待新的 delegate。`,
+        'ARCH_LEDGER_NO_DEBT',
+      )
     }
     await this.sendText(exec.agent, commanderId, `Team report-close (${input.kind})\n\n${input.content}`, exec.signal)
     await this.ledger.record(team.rootId, team.role, 'commander', 'task')
@@ -153,10 +192,17 @@ export class Interactions {
     const team = await this.teams.contextOf(exec.agent)
     if (team.role !== 'commander') throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
     this.assertActive(team)
-    if (input.target === 'commander') throw new TeamError('member_reply target must be a specialist', 'ARCH_BAD_REFERENCE')
+    if (input.target === 'commander') {
+      throw new TeamError('member_reply 被拒绝：请选择 explorer、executor 或 reviewer。', 'ARCH_BAD_REFERENCE')
+    }
     const target = SessionId(team.members[input.target].childId)
     const question = this.questions.get(target)
-    if (!question) throw new TeamError(`No waiting question from ${input.target}`, 'ARCH_BAD_REFERENCE')
+    if (!question) {
+      throw new TeamError(
+        `member_reply 被拒绝：${input.target} 当前没有等待回复的问题。请继续当前工作，或等待新的 ask_commander。`,
+        'ARCH_BAD_REFERENCE',
+      )
+    }
     await this.ledger.record(team.rootId, 'commander', input.target, 'question')
     this.questions.delete(target)
     question.resolve(input.content)
@@ -167,7 +213,7 @@ export class Interactions {
     if (!exec.agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
     const team = await this.teams.contextOf(exec.agent)
     if (team.role !== 'architect') throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
-    if (team.root.activeTask !== true) throw new TeamError('No active task to finish', 'ARCH_WORK_NOT_FOUND')
+    if (team.root.activeTask !== true) throw new TeamError('当前没有可结束的团队工作。', 'ARCH_WORK_NOT_FOUND')
     this.ledger.assertTeamSettled(team.rootId)
     await this.setActiveTask(team.rootId, false)
   }
@@ -183,7 +229,7 @@ export class Interactions {
     if (!exec.agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
     const team = await this.teams.contextOf(exec.agent)
     if (team.role !== 'architect') throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
-    if (team.root.activeTask !== true) throw new TeamError('No active task to stop', 'ARCH_WORK_NOT_FOUND')
+    if (team.root.activeTask !== true) throw new TeamError('当前没有可停止的团队工作。', 'ARCH_WORK_NOT_FOUND')
     await this.setActiveTask(team.rootId, false)
     await this.stopTeam(team.rootId)
     return { accepted: true as const, reason }
@@ -264,7 +310,7 @@ export class Interactions {
 
   private assertActive(team: Team): void {
     if (team.root.activeTask !== true) {
-      throw new TeamError(`Team ${team.rootId}: no active work`, 'ARCH_WORK_NOT_FOUND')
+      throw new TeamError('当前没有进行中的团队工作。请等待架构师发起新的 work。', 'ARCH_WORK_NOT_FOUND')
     }
   }
 
@@ -289,20 +335,20 @@ export class Interactions {
     if (kind === 'report' || kind === 'blocked') {
       if (role !== 'commander') throw new TeamError(`${role} cannot account ${kind}`, 'ARCH_ROLE_MISMATCH')
       if (this.ledger.balance(rootId, from, to, 'work') <= 0) {
-        throw new TeamError(`No open work from architect to ${role}`, 'ARCH_LEDGER_NO_DEBT')
+        throw new TeamError('当前没有可以交付或阻塞的 work。请先等待架构师发起 work。', 'ARCH_LEDGER_NO_DEBT')
       }
       return 'work'
     }
     if (kind === 'reply') {
       if (role === 'commander') {
         if (this.ledger.balance(rootId, from, to, 'question') <= 0) {
-          throw new TeamError(`No open question from architect to ${role}`, 'ARCH_LEDGER_NO_DEBT')
+          throw new TeamError('当前没有需要回复的架构师问题。', 'ARCH_LEDGER_NO_DEBT')
         }
         return 'question'
       }
       if (this.ledger.balance(rootId, from, to, 'question') > 0) return 'question'
       if (this.ledger.balance(rootId, from, to, 'work') > 0) return 'work'
-      throw new TeamError('No open question or work for architect reply', 'ARCH_LEDGER_NO_DEBT')
+      throw new TeamError('当前没有可以回复的问题或可以收口的 work。', 'ARCH_LEDGER_NO_DEBT')
     }
     throw new TeamError(`${role} cannot account ${kind}`, 'ARCH_ROLE_MISMATCH')
   }

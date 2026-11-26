@@ -59,7 +59,7 @@ export function installTeamTools(agent: Agent, role: Role, interactions: Interac
   if (role === 'commander') {
     tools.push(defineTool({
       name: 'delegate',
-      description: '把一片工作分派给一个专业成员。delivery 说明交付类型，work 写清目标、范围、依据和约束。目标成员没有开放 task、没有等待中的 question 时才分派；本次分派期间成员可多次发送独立的 report_msg，最后由一次 report_close 收口。',
+      description: '把一片工作分派给一个专业成员。document 交给 explorer，code 交给 executor，review 交给 reviewer；混合交付拆成多次分派。work 写清目标、范围、依据和约束。目标成员没有开放 task、没有等待中的 question 时才分派；本次分派期间成员可多次发送独立的 report_msg，最后由一次 report_close 收口。',
       parameters: { target: { ...text, enum: specialistRoles, required: true },
         delivery: { ...text, enum: deliveryKinds, required: true }, work: { ...text, required: true } },
       output: { schema: { type: 'object', additionalProperties: false, properties: { accepted: { type: 'boolean' }, target: text } },
@@ -90,7 +90,7 @@ export function installTeamTools(agent: Agent, role: Role, interactions: Interac
       execute: (args, exec) => interactions.reportMessage(exec, args),
     }), defineTool({
       name: 'report_close',
-      description: '结束本次成员工作并交回最终结论。每次分派只调用一次；result 表示完成，failure 表示无法完成。最终结论或收口信息放在 content，前面发送过的 report_msg 不要求在 content 重发。',
+      description: '结束本次成员工作并交回最终结论。每次分派只调用一次；result 表示完成，failure 表示无法完成。收到与角色职责不符的任务、混合交付或无法继续的任务时，用 failure 退回，并在 content 说明原因和正确的承接角色。最终结论或收口信息放在 content，前面发送过的 report_msg 不要求在 content 重发。',
       parameters: { kind: { ...text, enum: ['result', 'failure'], required: true }, content: { ...text, required: true } },
       output: { schema: accepted, render: (_args, value) => json(value) },
       execute: (args, exec) => interactions.reportClose(exec, args),

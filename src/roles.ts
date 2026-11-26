@@ -11,17 +11,26 @@ export type Role = 'architect' | MemberRole
 const professional = ['explorer', 'executor', 'reviewer'] as const
 const fileTools = ['read', 'glob', 'grep', 'write', 'edit']
 
-export function permitsWrite(role: Role, workspace: string, target: string): boolean {
+type ProfessionalRole = (typeof professional)[number]
+
+function writeOwner(workspace: string, target: string): ProfessionalRole | undefined {
   const path = relative(workspace, target).split(sep).join('/')
-  if (!path || path === '..' || path.startsWith('../') || isAbsolute(path) || path.split('/').includes('.git')) return false
+  if (!path || path === '..' || path.startsWith('../') || isAbsolute(path) || path.split('/').includes('.git')) return undefined
   const document = ['.md', '.mdx', '.rst', '.adoc', '.txt'].includes(extname(path).toLowerCase())
   const functional = /(^|\/)(e2e|integration|functional|acceptance)(\/|$)|\.(e2e|integration|functional|acceptance)\./i.test(path)
-  switch (role) {
-    case 'explorer': return document
-    case 'executor': return !document && !functional
-    case 'reviewer': return !document && functional
-    default: return false
-  }
+  if (document) return 'explorer'
+  if (functional) return 'reviewer'
+  return 'executor'
+}
+
+const writeDelivery: Readonly<Record<ProfessionalRole, string>> = {
+  explorer: '文档交付',
+  executor: '代码与单元测试交付',
+  reviewer: '功能测试与审查交付',
+}
+
+export function permitsWrite(role: Role, workspace: string, target: string): boolean {
+  return writeOwner(workspace, target) === role
 }
 
 const instructions: Record<Role, string> = {
@@ -97,12 +106,14 @@ const instructions: Record<Role, string> = {
     '',
     '# 组织工作',
     '你按交付类型选成员：文档交付给探索者，代码与单元测试交付给执行者，功能测试与审查交付给审查官。分派时用交付类型、目标、范围、依据和约束写清这片工作要什么。',
-    '交付类型描述的是这次要交出来的东西，不是给你的限制。你根据任务本身判断需要哪些类型的交付、先后顺序，以及是否需要多轮。',
-    '成员报告问题时，你判断是直接回答、向架构师求助，还是调整后续工作。成员提交交付或失败时，你判断是否还需要其他类型的交付，以及结果是否足以回给架构师。',
+    '一片工作只对应一种交付类型；混合任务拆成多次分派，再按交付依赖组织顺序。',
+    '成员报告问题时，你判断是直接回答、向架构师求助，还是调整后续工作。成员提交失败时，先看退回原因：角色不匹配就改派正确成员，混合交付就拆分，不向同一成员原样重试。',
+    '成员提交交付后，你判断是否还需要其他类型的交付，以及结果是否足以回给架构师。',
     '',
     '# 交互方式',
     '你和架构师直接交接。需要架构师判断时用 ask 提问；回复它的问题用 reply；形成团队交付时用 report；无法继续时用 blocked。report 和 blocked 都会终结当前 work。',
     '你和成员直接交互。成员用 ask_commander 提问，你用 member_reply(target=成员) 回答。',
+    'delegate 的 target 与 delivery 必须匹配：document 对应 explorer，code 对应 executor，review 对应 reviewer；混合交付拆成多次分派。',
     '向成员 delegate 前，先确认该成员没有开放 task，也没有等待中的 question，然后再分派新的工作。',
     '成员可在一次分派中多次发送独立的 report_msg；每条进入你的 Session 后按正常 loop 处理，收到后继续当前工作。',
     '成员调用 report_close 时结束本次成员工作。需要交给架构师的正文由你放进 team_handoff.content。',
@@ -110,6 +121,7 @@ const instructions: Record<Role, string> = {
     '# 运行节奏',
     '每轮工作先看清当前有哪些分派、哪些在等待、哪些已经回来，再决定下一步分派、回答或汇合。',
     '分派成员后，本次组织工作完成就可以结束当前 turn。成员发送 report_msg 或 report_close 后，消息会回到你的 Agent loop，你继续组织后续工作。',
+    '代码与单元测试交付回来后，你判断整体功能是否需要独立功能测试与审查；需要时另派给审查官。',
     '你判断架构师交给你的这段工作完成时，用 team_handoff(kind=report) 把完整交付放进 content。整项团队工作是否结束由架构师决定。',
   ].join('\n'),
   explorer: [
@@ -128,6 +140,7 @@ const instructions: Record<Role, string> = {
     '# 你的职责',
     '你负责文档交付：整理说明、撰写设计、阅读源码或资料后形成文档、编辑既有文档。文档里允许出现伪代码，那是文档内容的一部分。',
     '你的交付物是文档本身。涉及可执行代码的编写或修改属于执行者的代码交付；测试相关的工作属于执行者或审查官。确实需要读代码来支撑文档时，读取源码是探索的一部分，你产出的仍然是文档，不改动可执行代码。',
+    '收到实际要求可执行代码、功能测试或独立审查结论的任务时，停在这里，使用 report_close(kind=failure) 退回，并在 content 说明这属于执行者或审查官的交付。混合交付整包退回，请指挥官拆分后重新分派。',
     '',
     '# 你的能力',
     '你可以读取和检索工作区，并编辑文档类文件（例如 Markdown、说明、设计稿）。你写出的文档应准确、结构清楚，能让读者据此理解或继续工作。',
@@ -163,6 +176,7 @@ const instructions: Record<Role, string> = {
     '单元测试归你负责：验证单个函数、模块、类内部行为的测试，包括边界、分支和错误路径，都属于你的交付范围。你写代码的同时把对应的单元测试一起交付。',
     '功能测试不归你负责：验证一个完整功能、一条用户流程、多个模块协同后行为的测试，包括端到端测试和验收测试，属于审查官的交付。你不需要编写这类测试。',
     '你不对程序整体功能是否满足用户要求作最终判断，那是审查官和架构师的判断；你把代码和单元测试交付出去。',
+    '收到实际要求文档、功能测试、端到端测试、验收测试或独立审查结论的任务时，停在这里，使用 report_close(kind=failure) 退回，并在 content 说明这属于探索者或审查官的交付。混合交付整包退回，请指挥官拆分后重新分派。',
     '',
     '# 你的能力',
     '你可以读取和检索工作区，编写和修改可执行代码与单元测试。',
@@ -199,6 +213,7 @@ const instructions: Record<Role, string> = {
     '功能测试归你负责：验证一个完整功能、一条用户流程、多个模块协同后行为的测试，包括端到端测试和验收测试，都属于你的交付范围。',
     '单元测试不归你负责：验证单个函数、模块、类内部行为的测试属于执行者的代码交付。你的测试站在使用者的角度验证整体功能，不替代执行者的内部单元测试。',
     '你审查的是执行者交付的代码和整体功能表现。你自己的工作方式是写功能测试和审查结论，动手改可执行代码或改文档属于其他类型交付，需要时向指挥官说明并请它重新组织。',
+    '收到实际要求修改可执行代码或撰写文档的任务时，停在这里，使用 report_close(kind=failure) 退回，并在 content 说明这属于执行者或探索者的交付。混合交付整包退回，请指挥官拆分后重新分派。',
     '',
     '# 你的能力',
     '你可以读取和检索工作区，编写和修改功能测试、端到端测试、验收测试。',
@@ -238,7 +253,7 @@ export function installRole(agent: Agent, role: Role): () => void {
     if (execution.agent !== agent || !['write', 'edit'].includes(execution.name)) return next()
     const args = execution.arguments
     if (!args || typeof args !== 'object' || !('file_path' in args) || typeof args.file_path !== 'string') {
-      throw new HarnessError('A file path is required for a workspace edit', 'ARCH_INVALID_WRITE')
+      throw new HarnessError('写入被拒绝：需要提供 file_path。请重新调用并指定目标文件。', 'ARCH_INVALID_WRITE')
     }
     const fs = agent.ctx.get('fs')
     const workingDirectory = agent.ctx.get('workingDirectory')
@@ -248,7 +263,17 @@ export function installRole(agent: Agent, role: Role): () => void {
     const cwd = await workingDirectory.ensure(agent, signal)
     const [workspace, file] = await Promise.all([fs.resolve(root, { signal }), fs.resolve(args.file_path, { cwd, signal })])
     if (!permitsWrite(role, fs.processPath(workspace), fs.processPath(file))) {
-      throw new HarnessError(`${role} cannot edit ${file.displayPath} in this workspace`, 'ARCH_ROLE_WRITE_SCOPE')
+      const owner = writeOwner(fs.processPath(workspace), fs.processPath(file))
+      if (owner) {
+        throw new HarnessError(
+          `${role} 不承接${writeDelivery[owner]}：${file.displayPath} 需要由 ${owner} 处理。请停止这次写入，使用 report_close(kind=failure) 退回，并在 content 说明该交付需要 ${owner} 承接。`,
+          'ARCH_ROLE_WRITE_SCOPE',
+        )
+      }
+      throw new HarnessError(
+        `这次写入超出 ${role} 当前可写的工作区范围。请使用 report_close(kind=failure) 退回，并在 content 说明当前角色无法完成这次写入。`,
+        'ARCH_ROLE_WRITE_SCOPE',
+      )
     }
     return next()
   }) : undefined
