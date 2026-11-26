@@ -41,6 +41,14 @@ interface Point {
   y: number
 }
 
+interface NetworkLayout {
+  points: Point[]
+  height: number
+  cardW: number
+  cardH: number
+  narrow: boolean
+}
+
 function readableError(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
@@ -131,7 +139,45 @@ function pathBetween(a: Point, b: Point): string {
   return `M ${a.x} ${a.y} C ${a.x} ${mid}, ${b.x} ${mid}, ${b.x} ${b.y}`
 }
 
-function layoutForest(forest: AgentNetworkForest, width: number, compact: boolean): { points: Point[]; height: number; cardW: number } {
+function narrowPathBetween(
+  from: Point,
+  to: Point,
+  points: Point[],
+  width: number,
+  cardW: number,
+  cardH: number,
+  edgeIndex: number,
+): string {
+  const startY = from.y + cardH
+  const endY = to.y
+  const blocked = points.some(point => {
+    if (point.node.id === from.node.id || point.node.id === to.node.id) return false
+    const left = point.x - cardW / 2
+    const right = point.x + cardW / 2
+    return from.x >= left && from.x <= right && point.y < endY && point.y + cardH > startY
+  })
+  if (!blocked) return `M ${from.x} ${startY} L ${to.x} ${endY}`
+
+  const right = edgeIndex % 2 === 0
+  const laneX = right ? width - 6 : 6
+  const direction = right ? 1 : -1
+  const fromAnchorX = from.x + direction * cardW / 2
+  const toAnchorX = to.x + direction * cardW / 2
+  const fromAnchorY = from.y + cardH * 0.6
+  const toAnchorY = to.y + cardH * 0.4
+  const radius = Math.max(1, Math.min(8, Math.abs(laneX - fromAnchorX) / 2, Math.abs(toAnchorY - fromAnchorY) / 2))
+  const turnX = laneX - direction * radius
+  return [
+    `M ${fromAnchorX} ${fromAnchorY}`,
+    `H ${turnX}`,
+    `Q ${laneX} ${fromAnchorY} ${laneX} ${fromAnchorY + radius}`,
+    `V ${toAnchorY - radius}`,
+    `Q ${laneX} ${toAnchorY} ${turnX} ${toAnchorY}`,
+    `H ${toAnchorX}`,
+  ].join(' ')
+}
+
+function layoutForest(forest: AgentNetworkForest, width: number, compact: boolean): NetworkLayout {
   const cardH = compact ? COMPACT_H : CARD_H
   const narrow = width < NARROW || forest.nodes.length > 7
   if (narrow) {
@@ -141,7 +187,7 @@ function layoutForest(forest: AgentNetworkForest, width: number, compact: boolea
       x: width / 2,
       y: 18 + index * (cardH + 22),
     }))
-    return { points, height: Math.max(cardH + 36, 18 + points.length * (cardH + 22)), cardW }
+    return { points, height: Math.max(cardH + 36, 18 + points.length * (cardH + 22)), cardW, cardH, narrow }
   }
   const groups = new Map<number, AgentNetworkNode[]>()
   for (const node of forest.nodes) {
@@ -163,7 +209,13 @@ function layoutForest(forest: AgentNetworkForest, width: number, compact: boolea
       })
     })
   }
-  return { points, height: Math.max(cardH + 36, 18 + (groups.size - 1) * (cardH + LEVEL_GAP) + cardH), cardW }
+  return {
+    points,
+    height: Math.max(cardH + 36, 18 + (groups.size - 1) * (cardH + LEVEL_GAP) + cardH),
+    cardW,
+    cardH,
+    narrow,
+  }
 }
 
 export function AgentNetworkCard({
@@ -269,16 +321,21 @@ export function AgentNetworkCard({
         ) : (
           <div className={'atnet-canvas' + (focus !== null ? ' atnet-focus' : '')} style={{ width, height: layout.height }}>
             <svg className="atnet-links" width={width} height={layout.height} viewBox={`0 0 ${width} ${layout.height}`}>
-              {forest.edges.map((edge) => {
+              {forest.edges.map((edge, edgeIndex) => {
                 const from = layout.points.find(point => point.node.id === edge.from)
                 const to = layout.points.find(point => point.node.id === edge.to)
                 if (from === undefined || to === undefined) return null
                 const on = focus !== null && (edge.from === focus || edge.to === focus)
+                const path = layout.narrow
+                  ? narrowPathBetween(from, to, layout.points, width, layout.cardW, layout.cardH, edgeIndex)
+                  : pathBetween(
+                    { ...from, y: from.y + layout.cardH },
+                    { ...to, y: to.y },
+                  )
                 return (
                   <g key={`${edge.from}-${edge.to}`} className={on ? 'atnet-link-on' : undefined}>
                     <path
-                      d={pathBetween({ ...from, y: from.y + (from.node.id === edge.from ? (compact ? COMPACT_H : CARD_H) : 0) },
-                        { ...to, y: to.y })}
+                      d={path}
                       className={'atnet-link' + (edge.running ? ' atnet-link-live' : '')}
                       stroke={hueOf(to.node)}
                     />

@@ -203,6 +203,8 @@ export const agentNetworkStyles = String.raw`
 }
 .atnet-link {
   fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
   stroke-width: 1.5px;
   stroke-opacity: .42;
   transition: stroke-opacity .2s ease, filter .2s ease;
