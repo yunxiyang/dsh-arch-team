@@ -17,7 +17,7 @@ export function installTeamTools(agent: Agent, role: Role, interactions: Interac
     tools.push(defineTool({
       name: 'team_handoff',
       description: role === 'architect'
-        ? '向指挥官发起工作、补充、提问或回复。content 是指挥官实际收到的内容，需要提交正文时把完整正文放在 content。work 发起新工作；supplement 只在当前 work 开放时追加要求；ask 发起问题；reply 回答开放问题，当前没有开放 question 时用于回应并结清当前 work。'
+        ? '向指挥官发起工作、补充、提问或回复。content 是指挥官实际收到的内容，需要提交正文时把完整正文放在 content。work 只在没有开放 work 时发起；supplement 只在当前 work 开放时追加要求；ask 发起问题；reply 回答开放问题，当前没有开放 question 时用于回应并结清当前 work。'
         : '向架构师提问、回复、交付或说明阻塞。content 是架构师实际收到的内容，交付正文放在 content。ask 发起问题，reply 回答开放问题，report 或 blocked 终结当前工作。',
       parameters: { kind: { ...text, enum: role === 'architect' ? architectHandoffKinds : commanderHandoffKinds, required: true },
         content: { ...text, required: true } },
@@ -50,7 +50,7 @@ export function installTeamTools(agent: Agent, role: Role, interactions: Interac
   if (role === 'commander') {
     tools.push(defineTool({
       name: 'delegate',
-      description: '把一片工作分派给一个专业成员。delivery 说明交付类型，work 写清目标、范围、依据和约束。本次分派期间成员可多次发送独立的 report_msg，最后由一次 report_close 收口。',
+      description: '把一片工作分派给一个专业成员。delivery 说明交付类型，work 写清目标、范围、依据和约束。目标成员没有开放 task、没有等待中的 question 时才分派；本次分派期间成员可多次发送独立的 report_msg，最后由一次 report_close 收口。',
       parameters: { target: { ...text, enum: specialistRoles, required: true },
         delivery: { ...text, enum: deliveryKinds, required: true }, work: { ...text, required: true } },
       output: { schema: { type: 'object', additionalProperties: false, properties: { accepted: { type: 'boolean' }, target: text } },

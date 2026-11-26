@@ -115,6 +115,8 @@ blocked
 
 `supplement` 只在架构师当前存在开放 `work` 时使用。它把补充要求作为 steer 消息送到指挥官，不产生新的 `work`，不改变 `activeTask`，也不终止当前工作。
 
+架构师发起新的 `work` 前，当前不能已经有活动团队工作或开放的 architect↔commander `work`。指挥官向专业成员 `delegate` 前，目标成员不能有开放 `task`，也不能有等待回答的 `question`；否则必须先用 `report_close` 或 `member_reply` 收口。
+
 指挥官到专业成员：
 
 ```text

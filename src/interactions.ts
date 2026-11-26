@@ -42,6 +42,12 @@ export class Interactions {
     }
     const from: LedgerNode = team.role
     const to: LedgerNode = team.role === 'architect' ? 'commander' : 'architect'
+    if (team.role === 'architect' && input.kind === 'work') {
+      const openWork = this.ledger.balance(team.rootId, from, to, 'work') > 0
+      if (team.root.activeTask === true || openWork) {
+        throw new TeamError(`A team work is already active for ${team.rootId}; use supplement`, 'ARCH_LEDGER_OPEN')
+      }
+    }
     if (team.role === 'architect' && input.kind === 'supplement') {
       if (team.root.activeTask !== true
         || this.ledger.balance(team.rootId, from, to, 'work') <= 0) {
@@ -63,6 +69,13 @@ export class Interactions {
     if (team.role !== 'commander') throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
     if (input.target === 'commander') throw new TeamError('delegate target must be a specialist', 'ARCH_BAD_REFERENCE')
     const target = SessionId(team.members[input.target].childId)
+    if (this.ledger.balance(team.rootId, input.target, 'commander', 'task') > 0) {
+      throw new TeamError(`Member ${input.target} already has an open task`, 'ARCH_LEDGER_OPEN')
+    }
+    if (this.questions.has(target)
+      || this.ledger.balance(team.rootId, 'commander', input.target, 'question') > 0) {
+      throw new TeamError(`Member ${input.target} is waiting for member_reply`, 'ARCH_QUESTION_OPEN')
+    }
     await this.sendText(exec.agent, target, [
       'Team delegate',
       '',

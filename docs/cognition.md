@@ -38,6 +38,8 @@ dsh-arch-team 是一个运行在 DeepSeek Harness 上的固定团队插件。
 
 架构师在当前 work 存在时可以用 `team_handoff(kind=supplement)` 追加要求；它只发送补充消息，不建立新的 work，也不改变活动任务。
 
+新的 work 只在一项团队工作没有开放时发起。指挥官向成员分派前，目标成员必须没有开放 task，也没有等待中的 question。
+
 成员中途提问是同步工具调用。`ask_commander` 等待指挥官 `member_reply`，随后原调用继续。
 
 成员可以多次发送中间回报：
