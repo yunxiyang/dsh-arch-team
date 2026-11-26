@@ -17,8 +17,8 @@ export function installTeamTools(agent: Agent, role: Role, interactions: Interac
     tools.push(defineTool({
       name: 'team_handoff',
       description: role === 'architect'
-        ? '把当前任务交给指挥官，或继续与指挥官交接。发起新任务用 kind=work。'
-        : '向架构师提问、回复问题、报告交付或说明阻塞。',
+        ? '向指挥官发起工作、补充、提问或回复。content 是指挥官实际收到的内容，需要提交正文时把完整正文放在 content。work 发起新工作，supplement 补充当前工作，ask 发起问题，reply 回答开放问题；当前没有开放 question 时，reply 用于回应并结清当前 work。'
+        : '向架构师提问、回复、交付或说明阻塞。content 是架构师实际收到的内容，交付正文放在 content。ask 发起问题，reply 回答开放问题，report 或 blocked 终结当前工作。',
       parameters: { kind: { ...text, enum: role === 'architect' ? architectHandoffKinds : commanderHandoffKinds, required: true },
         content: { ...text, required: true } },
       output: { schema: accepted, render: (_args, value) => json(value) },
@@ -50,7 +50,7 @@ export function installTeamTools(agent: Agent, role: Role, interactions: Interac
   if (role === 'commander') {
     tools.push(defineTool({
       name: 'delegate',
-      description: '把一片工作分派给一个专业成员。delivery 说明交付类型，work 写清目标、范围、依据和约束。',
+      description: '把一片工作分派给一个专业成员。delivery 说明交付类型，work 写清目标、范围、依据和约束。本次分派期间成员可多次发送独立的 report_msg，最后由一次 report_close 收口。',
       parameters: { target: { ...text, enum: specialistRoles, required: true },
         delivery: { ...text, enum: deliveryKinds, required: true }, work: { ...text, required: true } },
       output: { schema: { type: 'object', additionalProperties: false, properties: { accepted: { type: 'boolean' }, target: text } },
@@ -68,17 +68,23 @@ export function installTeamTools(agent: Agent, role: Role, interactions: Interac
   if (role === 'explorer' || role === 'executor' || role === 'reviewer') {
     tools.push(defineTool({
       name: 'ask_commander',
-      description: '工作中途遇到需要指挥官决定的问题时提问。工具等待指挥官回答，返回后在原工作继续。',
+      description: '工作中途遇到需要指挥官决定的问题时发起同步提问，工具等待 member_reply 后返回，原工作继续。进度和中间材料使用 report_msg。',
       parameters: { question: { ...text, required: true } },
       output: { schema: { type: 'object', additionalProperties: false, properties: { accepted: { type: 'boolean' }, content: text } },
         render: (_args, value) => json(value) },
       execute: ({ question }, exec) => interactions.askCommander(exec, { question }),
     }), defineTool({
-      name: 'report_commander',
-      description: '结束本次成员工作时向指挥官汇报。result 是完成交付，failure 是明确无法完成。',
+      name: 'report_msg',
+      description: '向指挥官发送一条独立的部分回报。每次调用发送一条消息，发送后继续当前工作；需要结束本次工作时使用 report_close。',
+      parameters: { content: { ...text, required: true } },
+      output: { schema: accepted, render: (_args, value) => json(value) },
+      execute: (args, exec) => interactions.reportMessage(exec, args),
+    }), defineTool({
+      name: 'report_close',
+      description: '结束本次成员工作并交回最终结论。每次分派只调用一次；result 表示完成，failure 表示无法完成。最终结论或收口信息放在 content，前面发送过的 report_msg 不要求在 content 重发。',
       parameters: { kind: { ...text, enum: ['result', 'failure'], required: true }, content: { ...text, required: true } },
       output: { schema: accepted, render: (_args, value) => json(value) },
-      execute: (args, exec) => interactions.reportCommander(exec, args),
+      execute: (args, exec) => interactions.reportClose(exec, args),
     }))
   }
 
@@ -112,7 +118,8 @@ export function installTeamTools(agent: Agent, role: Role, interactions: Interac
   }
 
   tools.push(defineTool({
-    name: 'team_status', description: '读取当前角色和架构师的当前任务状态。',
+    name: 'team_status',
+    description: '读取当前角色和团队账本。entries 按 node、peer、channel 展示余额：+1 表示 node 收到交互、待处理或待回应；-1 表示 node 已发出交互、等待 peer；0 表示已结清。total 是全团队总和，账本完整时恒为 0。channel 中 work 是架构师与指挥官的工作交接，question 是提问与答复，task 是委派与终结交付，user 是用户与架构师对话。',
     parameters: {},
     output: { schema: { type: 'object', additionalProperties: true, properties: {} }, render: (_args, value) => json(value) },
     execute: (_args, exec) => interactions.status(exec),

@@ -33,16 +33,24 @@ dsh-arch-team 是一个运行在 DeepSeek Harness 上的固定团队插件。
 3. 指挥官 → 专业成员：`delegate`
 4. 专业成员 → 指挥官：
    - `ask_commander`
-   - `report_commander`
+   - `report_msg`
+   - `report_close`
 
 成员中途提问是同步工具调用。`ask_commander` 等待指挥官 `member_reply`，随后原调用继续。
 
-成员结束一片工作时只汇报：
+成员可以多次发送中间回报：
 
-- `report_commander(kind=result)`
-- `report_commander(kind=failure)`
+- `report_msg`：传输一条独立的部分回报，指挥官收到后按自己的 Agent loop 处理；不结束任务，不改变账本，插件不合并这些消息。
+
+成员结束一片工作时只收口一次：
+
+- `report_close(kind=result)`
+- `report_close(kind=failure)`
 
 失败和阻塞是正常事实，不伪装成成功。
+`report_close.content` 承载最终结论或收口信息，不要求重复之前的 `report_msg`。
+
+跨 Session 的团队交付以工具参数 `content` 为准。普通 assistant 文本属于当前 Session 的过程输出。
 
 ## 账本
 

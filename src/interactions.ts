@@ -62,7 +62,9 @@ export class Interactions {
       '',
       input.work,
       '',
-      '需要指挥官决定时使用 ask_commander；完成本次工作后使用 report_commander(kind=result) 交回，无法完成时使用 report_commander(kind=failure)。',
+      '需要指挥官决定时使用 ask_commander。',
+      '工作中途需要发送中间内容时，可多次使用 report_msg；每次发送一条独立消息，发送后继续当前工作。',
+      '本次工作完成时使用 report_close(kind=result)，无法完成时使用 report_close(kind=failure)。每次分派只调用一次 report_close，最终结论或收口信息放在 content，不需要重复前面的 report_msg。',
     ].join('\n'), exec.signal)
     await this.ledger.record(team.rootId, 'commander', input.target, 'task')
     return { accepted: true as const, target: input.target }
@@ -91,7 +93,7 @@ export class Interactions {
     }
   }
 
-  async reportCommander(exec: ToolRunContext, input: { kind: 'result' | 'failure'; content: string }) {
+  async reportMessage(exec: ToolRunContext, input: { content: string }) {
     if (!exec.agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
     const team = await this.teams.contextOf(exec.agent)
     if (!['explorer', 'executor', 'reviewer'].includes(team.role)) {
@@ -101,7 +103,21 @@ export class Interactions {
     if (this.ledger.balance(team.rootId, team.role, 'commander', 'task') <= 0) {
       throw new TeamError(`No open task from commander to ${team.role}`, 'ARCH_LEDGER_NO_DEBT')
     }
-    await this.sendText(exec.agent, commanderId, `Team ${input.kind}\n\n${input.content}`, exec.signal)
+    await this.sendText(exec.agent, commanderId, `Team report-msg\n\n${input.content}`, exec.signal)
+    return { accepted: true as const }
+  }
+
+  async reportClose(exec: ToolRunContext, input: { kind: 'result' | 'failure'; content: string }) {
+    if (!exec.agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
+    const team = await this.teams.contextOf(exec.agent)
+    if (!['explorer', 'executor', 'reviewer'].includes(team.role)) {
+      throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
+    }
+    const commanderId = SessionId(team.members.commander.childId)
+    if (this.ledger.balance(team.rootId, team.role, 'commander', 'task') <= 0) {
+      throw new TeamError(`No open task from commander to ${team.role}`, 'ARCH_LEDGER_NO_DEBT')
+    }
+    await this.sendText(exec.agent, commanderId, `Team report-close (${input.kind})\n\n${input.content}`, exec.signal)
     await this.ledger.record(team.rootId, team.role, 'commander', 'task')
     return { accepted: true as const }
   }

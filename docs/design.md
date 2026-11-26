@@ -123,7 +123,8 @@ delegate
 
 ```text
 ask_commander
-report_commander(kind=result | failure)
+report_msg
+report_close(kind=result | failure)
 ```
 
 指挥官回答成员：
@@ -141,14 +142,27 @@ member_reply
 → 原工具调用恢复
 ```
 
-### 4.4 结束汇报
+### 4.4 成员回报
 
 ```text
-成员 report_commander(result | failure)
-→ 指挥官收到结果
+成员 report_msg × N
+→ 指挥官收到中间内容
+→ task 保持开放
+
+成员 report_close(result | failure)
+→ 指挥官收到最终结论
+→ task 结清
 ```
 
-成功、失败和阻塞都必须显式交回。
+`report_msg` 可多次使用，每条都是独立消息，发送后由指挥官按自己的 Agent loop 处理。插件不合并、不缓存这些部分回报，也不改变账本。`report_close` 每次分派只允许一次，成功和失败都必须显式收口；最终结论或收口信息写入 `content`，不要求重复之前发送过的 `report_msg`。
+
+### 4.5 跨 Session 内容
+
+团队工具的 `content` 是对方实际收到的跨 Session 内容。
+
+成员需要分段交付时，各段使用 `report_msg` 发送，最后由一次 `report_close` 收口。指挥官需要把正文交给架构师时，把完整正文放进 `team_handoff.content`。
+
+普通 assistant 文本属于当前 Session 的过程输出，团队交付以工具参数 `content` 为准。
 
 ## 5. 账本
 

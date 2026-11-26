@@ -8,7 +8,8 @@
 - 架构师 ↔ 指挥官交接；
 - 指挥官 → 专业成员分派；
 - 成员同步提问与回复；
-- result / failure 回报；
+- 成员多次中间回报；
+- result / failure 终结交付；
 - 两层 subagent 拓扑；
 - 移除 `wait_for`、交互 ID 和旧 listener 路由。
 
