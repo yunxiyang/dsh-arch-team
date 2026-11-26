@@ -29,7 +29,7 @@ export function installTeamTools(agent: Agent, role: Role, interactions: Interac
   if (role === 'architect') {
     tools.push(defineTool({
       name: 'team_finish',
-      description: '架构师确认当前团队任务结束后调用。',
+      description: '当前团队任务已经正常完成，且所有团队交互都已结清时调用。它不是停止或取消任务的工具。',
       parameters: {},
       output: { schema: accepted, render: (_args, value) => json(value) },
       async execute(_args, exec) {
@@ -38,7 +38,7 @@ export function installTeamTools(agent: Agent, role: Role, interactions: Interac
       },
     }), defineTool({
       name: 'team_stop',
-      description: '用户明确停止当前团队任务时调用。',
+      description: '用户要求终止当前团队任务，或任务需要中途停止时调用。即使仍有未完成交互，也会结束团队任务并停止后续巡检。',
       parameters: { reason: { ...text, required: true } },
       output: { schema: { type: 'object', additionalProperties: false, properties: {
         accepted: { type: 'boolean' }, reason: text,
