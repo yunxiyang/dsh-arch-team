@@ -35,6 +35,12 @@ export const agentNetworkStyles = String.raw`
   border-radius: 0;
   background: transparent;
 }
+.atnet-card-unframed.atnet-network-running {
+  background: linear-gradient(180deg, color-mix(in srgb, #4f7cff 9%, transparent), transparent 38%);
+}
+.atnet-card-unframed.atnet-network-waiting {
+  background: linear-gradient(180deg, color-mix(in srgb, #8d68d8 8%, transparent), transparent 38%);
+}
 .atnet-card-unframed .atnet-stage {
   flex: 1 1 auto;
   min-height: 0;
@@ -89,10 +95,6 @@ export const agentNetworkStyles = String.raw`
 .atnet-chip-on {
   color: var(--dsw-alias-state-success-primary);
   border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 40%, transparent);
-}
-.atnet-chip-team {
-  color: var(--dsw-alias-brand-primary, var(--color-blue-500));
-  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary, var(--color-blue-500)) 40%, transparent);
 }
 .atnet-toggle {
   cursor: pointer;
@@ -174,18 +176,36 @@ export const agentNetworkStyles = String.raw`
   flex-direction: column;
   overflow: hidden;
   padding: 7px 9px;
-  border: 1px solid var(--dsw-alias-border-l2);
+  border: 0.5px solid var(--dsw-alias-border-l3, var(--dsw-alias-border-l2));
+  border-top: 2px solid var(--atnet-state-color);
   border-radius: 10px;
-  background: var(--dsw-alias-bg-layer-1);
+  background:
+    linear-gradient(118deg,
+      color-mix(in srgb, var(--atnet-state-color) 9%, transparent),
+      transparent 52%,
+      color-mix(in srgb, var(--atnet-state-color) 10%, transparent)),
+    color-mix(in srgb, var(--dsw-alias-bg-layer-2) 65%, var(--dsw-alias-bg-layer-1));
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--color-neutral-500) 10%, transparent);
   color: var(--dsw-alias-label-primary);
   outline: none;
   cursor: pointer;
-  transition: opacity .2s ease, transform .2s ease, border-color .2s ease, box-shadow .2s ease;
+  transition: opacity .2s ease, transform .2s ease, border-color .2s ease, box-shadow .2s ease, background .2s ease;
 }
 .atnet-node:hover, .atnet-node:focus-visible, .atnet-node-hover {
-  border-color: var(--dsw-alias-label-tertiary, var(--dsw-alias-border-l2));
-  box-shadow: 0 3px 12px color-mix(in srgb, var(--color-neutral-500) 22%, transparent);
-  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--atnet-state-color) 28%, var(--dsw-alias-border-l2));
+  border-top-color: var(--atnet-state-color);
+  background:
+    linear-gradient(118deg,
+      color-mix(in srgb, var(--atnet-state-color) 12%, transparent),
+      transparent 52%,
+      color-mix(in srgb, var(--atnet-state-color) 13%, transparent)),
+    color-mix(in srgb, var(--dsw-alias-bg-layer-2) 55%, var(--dsw-alias-bg-layer-1));
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--color-neutral-500) 18%, transparent);
+  transform: translateY(-1px);
+}
+.atnet-node-compact {
+  padding: 5px 7px;
+  border-radius: 8px;
 }
 .atnet-node:focus-visible {
   outline: 2px solid var(--dsw-alias-brand-primary, var(--color-blue-500));
@@ -196,6 +216,7 @@ export const agentNetworkStyles = String.raw`
 }
 .atnet-node-current {
   border-color: color-mix(in srgb, var(--dsw-alias-brand-primary, var(--color-blue-500)) 55%, var(--dsw-alias-border-l2));
+  border-top-color: var(--atnet-state-color);
 }
 .atnet-node-head {
   display: flex;

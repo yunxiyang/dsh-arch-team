@@ -13,6 +13,7 @@ export interface AgentNetworkNode {
   depth: number
   family: number
   running: boolean
+  runtimeState: AgentNetworkRuntimeState
   completed: boolean
   current: boolean
   mode?: 'one-shot' | 'continuable'
@@ -25,6 +26,23 @@ export interface AgentNetworkNode {
   steps: number
 }
 
+export type AgentNetworkRuntimeState = 'idle' | 'running' | 'waiting'
+
+export interface AgentNetworkLiveState {
+  activeTask: boolean
+  entries: {
+    node: string
+    peer: string
+    channel: string
+    balance: number
+  }[]
+  agents: Record<string, {
+    sessionId: string
+    role: string
+    running: boolean
+  }>
+}
+
 export interface AgentNetworkEdge {
   from: string
   to: string
@@ -34,8 +52,6 @@ export interface AgentNetworkEdge {
 export interface AgentNetworkForest {
   nodes: AgentNetworkNode[]
   edges: AgentNetworkEdge[]
-  memberCount: number
-  taskCount: number
 }
 
 const CATEGORY_COLORS: Record<AgentNetworkCategory, string> = {
@@ -180,18 +196,6 @@ function catalogOrderOf(projections: UnknownRecord): Map<string, number> {
   return order
 }
 
-function teamCountsOf(rows: Iterable<UnknownRecord>): { memberCount: number; taskCount: number } {
-  for (const row of rows) {
-    const team = recordOf(projectionValuesOf(row).agentTeam)
-    if (team === null) continue
-    const tasks = Array.isArray(team.tasks) ? team.tasks.length : 0
-    const catalog = projectionValuesOf(row).subagentCatalog
-    const memberCount = Array.isArray(catalog) ? catalog.length : 0
-    return { memberCount, taskCount: tasks }
-  }
-  return { memberCount: 0, taskCount: 0 }
-}
-
 export function agentNetworkFromSnapshot(snapshot: unknown, currentId: string | undefined): AgentNetworkForest | null {
   if (currentId === undefined || currentId === '') return null
   const byId = recordOf(recordOf(snapshot)?.byId)
@@ -263,6 +267,7 @@ export function agentNetworkFromSnapshot(snapshot: unknown, currentId: string | 
       running,
       completed,
       current: id === currentId,
+      runtimeState: running ? 'running' : 'idle',
     }
     nodes.push(node)
     if (parentId !== undefined) edges.push({ from: parentId, to: id, running })
@@ -271,12 +276,44 @@ export function agentNetworkFromSnapshot(snapshot: unknown, currentId: string | 
   }
   visit(rootId, undefined, 0, -1)
 
-  const counts = teamCountsOf(rows.values())
   return {
     nodes,
     edges,
-    memberCount: Math.max(counts.memberCount, nodes.filter(node => !node.current).length),
-    taskCount: counts.taskCount,
+  }
+}
+
+export function applyAgentNetworkState(
+  forest: AgentNetworkForest | null,
+  live: AgentNetworkLiveState | null,
+): AgentNetworkForest | null {
+  if (forest === null || live === null) return forest
+  const roles = new Map<string, string>()
+  const running = new Map<string, boolean>()
+  for (const agent of Object.values(live.agents)) {
+    roles.set(agent.sessionId, agent.role)
+    running.set(agent.sessionId, agent.running)
+  }
+  return {
+    ...forest,
+    nodes: forest.nodes.map((node) => {
+      if (!live.activeTask) {
+        return {
+          ...node,
+          running: false,
+          runtimeState: 'idle',
+        }
+      }
+      const role = roles.get(node.id)
+      const isRunning = running.get(node.id) === true || node.running
+      const waiting = role !== undefined && live.entries.some(entry =>
+        entry.node === role && entry.balance < 0 && entry.channel !== 'user')
+      return {
+        ...node,
+        label: role ?? node.label,
+        running: isRunning,
+        runtimeState: isRunning ? 'running' : waiting ? 'waiting' : 'idle',
+      }
+    }),
   }
 }
 

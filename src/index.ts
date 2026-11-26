@@ -3,6 +3,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-loop'
 import type {} from '@deepseek-ai/dsh-workspace'
 import { SessionId } from '@deepseek-ai/dsh-session'
+import { watchLedgerState } from './host/ledger-state.ts'
 import { LedgerService } from './state/ledger.ts'
 import { StateStore } from './state/store.ts'
 import { TeamService, readyMessage } from './team.ts'
@@ -20,6 +21,7 @@ export async function apply(ctx: Context): Promise<void> {
   const ledger = new LedgerService(store)
   const supervisor = new Supervisor(ctx, store, ledger, team)
   const interactions = new Interactions(ctx, store, team, ledger, rootId => supervisor.stopTeam(rootId))
+  watchLedgerState(ctx, store, ledger)
   supervisor.start()
   const disposers = new Map<Agent, () => void>()
   const selectedPresets = new WeakMap<Agent, string>()

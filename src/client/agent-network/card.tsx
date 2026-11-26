@@ -1,13 +1,14 @@
 import type { CSSProperties, ReactNode } from 'react'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { IconWorkspaceTreeOutlineRegular, StateDot } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { AgentNetworkForest, AgentNetworkNode } from './model.ts'
-import { agentNetworkFromSnapshot, compactDuration, compactNumber, initialsOf } from './model.ts'
+import type { AgentNetworkForest, AgentNetworkLiveState, AgentNetworkNode } from './model.ts'
+import { agentNetworkFromSnapshot, applyAgentNetworkState, compactDuration, compactNumber, initialsOf } from './model.ts'
 
 const CARD_H = 116
 const COMPACT_H = 92
 const LEVEL_GAP = 64
 const NARROW = 620
+const STATE_ROUTE = 'api/dsh-arch-team/state'
 
 interface SnapshotFace {
   getSnapshot(): unknown
@@ -69,6 +70,7 @@ function useSessionsSnapshot(ctx: AgentNetworkPanelProps['ctx']): { face: Snapsh
 
 export function AgentNetworkPanel({ ctx, sessionId, compact = false }: AgentNetworkPanelProps): ReactNode {
   const { face, snapshot } = useSessionsSnapshot(ctx)
+  const live = useAgentNetworkLiveState(sessionId)
   const result = useMemo(() => {
     try {
       return { forest: sessionId === undefined ? null : agentNetworkFromSnapshot(snapshot, sessionId), error: null }
@@ -76,6 +78,7 @@ export function AgentNetworkPanel({ ctx, sessionId, compact = false }: AgentNetw
       return { forest: null, error: readableError(reason) }
     }
   }, [sessionId, snapshot])
+  const forest = useMemo(() => applyAgentNetworkState(result.forest, live), [live, result.forest])
 
   useEffect(() => {
     if (face?.refreshSubagents === undefined || sessionId === undefined || sessionId === '') return
@@ -87,13 +90,97 @@ export function AgentNetworkPanel({ ctx, sessionId, compact = false }: AgentNetw
   }
   return (
     <AgentNetworkCard
-      forest={result.forest}
+      forest={forest}
       sessionId={sessionId}
       compact={compact}
       framed={false}
       onOpen={(id) => openSession(ctx, id)}
     />
   )
+}
+
+function recordOf(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null
+}
+
+function liveStateOf(value: unknown): AgentNetworkLiveState | null {
+  const root = recordOf(value)
+  const state = recordOf(root?.ok === true ? root.value : null)
+  const agents = recordOf(state?.agents)
+  if (state === null || agents === null || !Array.isArray(state.entries)) return null
+  const normalizedAgents: AgentNetworkLiveState['agents'] = {}
+  for (const [role, raw] of Object.entries(agents)) {
+    const agent = recordOf(raw)
+    if (agent === null || typeof agent.sessionId !== 'string' || typeof agent.running !== 'boolean') continue
+    normalizedAgents[role] = {
+      sessionId: agent.sessionId,
+      role: typeof agent.role === 'string' ? agent.role : role,
+      running: agent.running,
+    }
+  }
+  const entries: AgentNetworkLiveState['entries'] = []
+  for (const raw of state.entries) {
+    const entry = recordOf(raw)
+    if (entry === null
+      || typeof entry.node !== 'string'
+      || typeof entry.peer !== 'string'
+      || typeof entry.channel !== 'string'
+      || typeof entry.balance !== 'number') continue
+    entries.push({
+      node: entry.node,
+      peer: entry.peer,
+      channel: entry.channel,
+      balance: entry.balance,
+    })
+  }
+  return {
+    activeTask: state.activeTask === true,
+    entries,
+    agents: normalizedAgents,
+  }
+}
+
+function useAgentNetworkLiveState(sessionId: string | undefined): AgentNetworkLiveState | null {
+  const [state, setState] = useState<AgentNetworkLiveState | null>(null)
+  useEffect(() => {
+    if (sessionId === undefined || sessionId === '') {
+      setState(null)
+      return undefined
+    }
+    let disposed = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let controller: AbortController | undefined
+    const poll = async (): Promise<void> => {
+      controller = new AbortController()
+      try {
+        const response = await fetch(STATE_ROUTE, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ sessionId }),
+          signal: controller.signal,
+        })
+        if (response.ok) {
+          const next = liveStateOf(await response.json())
+          if (!disposed && next !== null) setState(next)
+        }
+      } catch (error) {
+        if (!disposed && !(error instanceof DOMException && error.name === 'AbortError')) {
+          // Keep the last observed colors through a transient connection failure.
+        }
+      } finally {
+        if (!disposed) timer = setTimeout(() => { void poll() }, 800)
+      }
+    }
+    void poll()
+    return () => {
+      disposed = true
+      controller?.abort()
+      if (timer !== undefined) clearTimeout(timer)
+    }
+  }, [sessionId])
+  return state
 }
 
 function openSession(ctx: AgentNetworkPanelProps['ctx'], id: string): void {
@@ -109,6 +196,14 @@ function openSession(ctx: AgentNetworkPanelProps['ctx'], id: string): void {
 function hueOf(node: AgentNetworkNode): string {
   const palette = ['#5b7cfa', '#df6b78', '#e09a42', '#43a47a', '#9a6ad6', '#4ca3b8']
   return palette[Math.max(0, node.family) % palette.length] ?? palette[0]!
+}
+
+function stateColorOf(node: AgentNetworkNode): string {
+  switch (node.runtimeState) {
+    case 'running': return '#4f7cff'
+    case 'waiting': return '#8d68d8'
+    default: return '#8790a3'
+  }
 }
 
 function pathBetween(a: Point, b: Point): string {
@@ -195,9 +290,19 @@ export function AgentNetworkCard({
   }, [focus, forest])
   const running = forest?.nodes.filter(node => node.running).length ?? 0
   const totalTokens = forest?.nodes.reduce((sum, node) => sum + node.tokens, 0) ?? 0
+  const networkState = running > 0
+    ? 'running'
+    : forest?.nodes.some(node => node.runtimeState === 'waiting')
+      ? 'waiting'
+      : 'idle'
 
   return (
-    <section className={'atnet-card' + (framed ? '' : ' atnet-card-unframed')} aria-label="Agent 网络" data-agent-network-card>
+    <section
+      className={'atnet-card atnet-network-' + networkState + (framed ? '' : ' atnet-card-unframed')}
+      aria-label="Agent 网络"
+      data-agent-network-card
+      data-agent-state={networkState}
+    >
       <div className="atnet-card-title">
         <span className="atnet-card-title-text">
           <IconWorkspaceTreeOutlineRegular size={14} />
@@ -209,11 +314,6 @@ export function AgentNetworkCard({
         <span className="atnet-chip">{forest?.nodes.length ?? 0} 个 Agent</span>
         <span className={'atnet-chip' + (running > 0 ? ' atnet-chip-on' : '')}>{running} 个运行中</span>
         {totalTokens > 0 ? <span className="atnet-chip">上下文合计 {compactNumber(totalTokens)}</span> : null}
-        {forest !== null ? (
-          <span className="atnet-chip atnet-chip-team">
-            团队 · {forest.memberCount} 成员 · {forest.taskCount} 任务
-          </span>
-        ) : null}
         {forest !== null && forest.nodes.length > 7 ? (
           <button
             type="button"
@@ -304,12 +404,15 @@ function AgentNodeCard({
   onOpen?: ((id: string) => void) | undefined
 }): ReactNode {
   const hue = hueOf(node)
+  const stateColor = stateColorOf(node)
   const total = node.parts.reduce((sum, part) => sum + part.value, 0)
   const percent = node.percent ?? null
   const meta = [compactDuration(node.durationMs), node.steps > 0 ? `${node.steps} 步` : ''].filter(Boolean).join(' · ')
   return (
     <div
       className={'atnet-node'
+        + ` atnet-node-${node.runtimeState}`
+        + (compact ? ' atnet-node-compact' : '')
         + (node.current ? ' atnet-node-current' : '')
         + (hovered ? ' atnet-node-hover' : '')
         + (connected ? ' atnet-node-connected' : '')}
@@ -319,6 +422,7 @@ function AgentNodeCard({
         width,
         height: compact ? COMPACT_H : CARD_H,
         '--atnet-hue': hue,
+        '--atnet-state-color': stateColor,
       } as CSSProperties}
       role="button"
       tabIndex={0}
