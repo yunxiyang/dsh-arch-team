@@ -75,12 +75,9 @@ export class Supervisor {
   private async inspectTeam(rootId: SessionId, state: ArchitectSnapshot): Promise<void> {
     this.ledger.assertValid(rootId)
     if (state.team.state !== 'ready') throw new Error(`Team ${rootId}: supervisor observed an unready team`)
-    const active = state.activeTask === true
-    const userWaiting = this.ledger.hasCredit(rootId, 'architect', 'user', 'user')
-    if (!active && !userWaiting) return
+    if (state.activeTask !== true) return
     for (const role of wakeRoles) {
       if (this.disposed) return
-      if (!active && role !== 'architect') continue
       const sessionId = role === 'architect' ? rootId : SessionId(state.team.members[role].childId)
       const agent = this.ctx.agents.get(sessionId)
       if (!agent) {
@@ -88,7 +85,7 @@ export class Supervisor {
         continue
       }
       if (agent.status === 'running') continue
-      const credits = this.credits(rootId, role).filter(entry => active || entry.channel === 'user')
+      const credits = this.credits(rootId, role)
       if (credits.length === 0) continue
       await this.wake(agent, rootId, role)
     }
@@ -96,9 +93,9 @@ export class Supervisor {
 
   private async wake(agent: Agent, rootId: SessionId, role: WakeRole): Promise<void> {
     const state = this.store.read(rootId)
-    if (state?.role !== 'architect' || (!state.activeTask && role !== 'architect')) return
+    if (state?.role !== 'architect' || state.activeTask !== true) return
     this.ledger.assertValid(rootId)
-    const current = this.credits(rootId, role).filter(entry => state.activeTask === true || entry.channel === 'user')
+    const current = this.credits(rootId, role)
     if (current.length === 0 || agent.status !== 'idle') return
     if (agent.inbox.nextTurn.length > 0 || agent.inbox.nextStep.length > 0) return
     const text = [
@@ -125,4 +122,4 @@ export class Supervisor {
   }
 }
 
-const wakeChannels: readonly LedgerChannel[] = ['work', 'question', 'task', 'user']
+const wakeChannels: readonly LedgerChannel[] = ['work', 'question', 'task']
