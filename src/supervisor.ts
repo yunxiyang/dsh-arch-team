@@ -265,8 +265,14 @@ export class Supervisor {
   }
 
   private credits(rootId: SessionId, role: WakeRole): LedgerEntry[] {
-    return this.ledger.entries(rootId).filter(entry => entry.node === role
-      && entry.balance > 0
+    const entries = this.ledger.entries(rootId).filter(entry => entry.node === role
       && wakeChannels.includes(entry.channel))
+    // The commander is the team hub: a work credit may already be flowing
+    // through an outstanding member task, so only its node net is actionable.
+    if (role === 'commander') {
+      const total = entries.reduce((sum, entry) => sum + entry.balance, 0)
+      if (total <= 0) return []
+    }
+    return entries.filter(entry => entry.balance > 0)
   }
 }
