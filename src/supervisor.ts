@@ -92,6 +92,40 @@ export class Supervisor {
     }))
   }
 
+  private async stopCorruptTeam(rootId: SessionId, error: LedgerError): Promise<void> {
+    await this.markStopped(rootId)
+    await this.stopTeam(rootId)
+    let root = this.ctx.agents.get(rootId)
+    if (!root) {
+      try {
+        root = await this.ensureRoot(rootId)
+      } catch (resumeError: unknown) {
+        this.ctx.logger.error(`arch-team supervisor could not notify corrupted team ${rootId}: ${String(resumeError)}`)
+        return
+      }
+    }
+    if (!root) return
+    root.followup(createUserMessage({
+      content: [{
+        type: 'text',
+        text: [
+          'Supervisor 提醒',
+          '',
+          '团队账本完整性校验失败。',
+          `原因：${error.message}`,
+          '当前团队任务已停止，Supervisor 不会继续巡检或唤醒团队成员。',
+          '账本现场已保留，没有自动清账或重放旧任务。',
+        ].join('\n'),
+      }],
+      source: {
+        kind: 'arch-team-supervisor',
+        form: 'notice',
+        summary: 'Team ledger integrity failure',
+        rootSessionId: rootId,
+      },
+    }))
+  }
+
   request(): void {
     if (this.disposed) return
     this.queued = true
@@ -128,6 +162,7 @@ export class Supervisor {
       } catch (error: unknown) {
         if (error instanceof LedgerError) {
           this.ctx.logger.error(`arch-team supervisor stopped for unbalanced team ${id}: ${error.message}`)
+          await this.stopCorruptTeam(SessionId(id), error)
           continue
         }
         this.ctx.logger.error(`arch-team supervisor inspection failed for ${id}: ${String(error)}`)
