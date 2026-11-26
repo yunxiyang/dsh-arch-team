@@ -1,14 +1,14 @@
 import type { CSSProperties, ReactNode } from 'react'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { IconWorkspaceTreeOutlineRegular, StateDot } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { AgentNetworkForest, AgentNetworkLiveState, AgentNetworkNode } from './model.ts'
+import type { AgentNetworkForest, AgentNetworkNode } from './model.ts'
 import { agentNetworkFromSnapshot, applyAgentNetworkState, compactDuration, compactNumber, initialsOf } from './model.ts'
+import { useAgentNetworkLiveState } from './live-state.ts'
 
 const CARD_H = 116
 const COMPACT_H = 92
 const LEVEL_GAP = 64
 const NARROW = 620
-const STATE_ROUTE = 'api/dsh-arch-team/state'
 
 interface SnapshotFace {
   getSnapshot(): unknown
@@ -97,91 +97,6 @@ export function AgentNetworkPanel({ ctx, sessionId, compact = false }: AgentNetw
       onOpen={(id) => openSession(ctx, id)}
     />
   )
-}
-
-function recordOf(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : null
-}
-
-function liveStateOf(value: unknown): AgentNetworkLiveState | null {
-  const root = recordOf(value)
-  const state = recordOf(root?.ok === true ? root.value : null)
-  const agents = recordOf(state?.agents)
-  if (state === null || agents === null || !Array.isArray(state.entries)) return null
-  const normalizedAgents: AgentNetworkLiveState['agents'] = {}
-  for (const [role, raw] of Object.entries(agents)) {
-    const agent = recordOf(raw)
-    if (agent === null || typeof agent.sessionId !== 'string' || typeof agent.running !== 'boolean') continue
-    normalizedAgents[role] = {
-      sessionId: agent.sessionId,
-      role: typeof agent.role === 'string' ? agent.role : role,
-      running: agent.running,
-    }
-  }
-  const entries: AgentNetworkLiveState['entries'] = []
-  for (const raw of state.entries) {
-    const entry = recordOf(raw)
-    if (entry === null
-      || typeof entry.node !== 'string'
-      || typeof entry.peer !== 'string'
-      || typeof entry.channel !== 'string'
-      || typeof entry.balance !== 'number') continue
-    entries.push({
-      node: entry.node,
-      peer: entry.peer,
-      channel: entry.channel,
-      balance: entry.balance,
-    })
-  }
-  return {
-    activeTask: state.activeTask === true,
-    waitingUser: state.waitingUser === true,
-    entries,
-    agents: normalizedAgents,
-  }
-}
-
-function useAgentNetworkLiveState(sessionId: string | undefined): AgentNetworkLiveState | null {
-  const [state, setState] = useState<AgentNetworkLiveState | null>(null)
-  useEffect(() => {
-    if (sessionId === undefined || sessionId === '') {
-      setState(null)
-      return undefined
-    }
-    let disposed = false
-    let timer: ReturnType<typeof setTimeout> | undefined
-    let controller: AbortController | undefined
-    const poll = async (): Promise<void> => {
-      controller = new AbortController()
-      try {
-        const response = await fetch(STATE_ROUTE, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ sessionId }),
-          signal: controller.signal,
-        })
-        if (response.ok) {
-          const next = liveStateOf(await response.json())
-          if (!disposed && next !== null) setState(next)
-        }
-      } catch (error) {
-        if (!disposed && !(error instanceof DOMException && error.name === 'AbortError')) {
-          // Keep the last observed colors through a transient connection failure.
-        }
-      } finally {
-        if (!disposed) timer = setTimeout(() => { void poll() }, 800)
-      }
-    }
-    void poll()
-    return () => {
-      disposed = true
-      controller?.abort()
-      if (timer !== undefined) clearTimeout(timer)
-    }
-  }, [sessionId])
-  return state
 }
 
 function openSession(ctx: AgentNetworkPanelProps['ctx'], id: string): void {

@@ -1,8 +1,10 @@
 import type { ReactNode } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type {} from '@deepseek-ai/dsh-client-ui-slots'
 import { AgentNetworkPanel } from './agent-network/card.tsx'
+import { SessionStatusAction } from './agent-network/session-status.tsx'
 import { AGENT_NETWORK_STYLE_ID, agentNetworkStyles } from './agent-network/style.ts'
 
 export { AgentNetworkCard } from './agent-network/card.tsx'
@@ -16,14 +18,22 @@ interface TabProps {
   sessionId?: string | undefined
 }
 
+interface SessionHeaderActionProps {
+  sessionId: string
+}
+
 export const name = 'arch-team-agent-network'
 
 export const inject = ['slots', 'sidebarRightTabs']
 
 interface ClientContext extends Context {
   slots: {
-    inject(name: 'sidebar.right.pane.tab', setup: () => () => void): () => void
+    inject(name: 'sidebar.right.pane.tab' | 'conversation.session.header.actions', setup: () => () => void): () => void
     register(options: { name: 'sidebar.right.pane.tab'; key: string }, component: (props: TabProps) => ReactNode): () => void
+    register(
+      options: { name: 'conversation.session.header.actions'; id: string; order: number },
+      component: (props: SessionHeaderActionProps) => ReactNode,
+    ): () => void
   }
 }
 
@@ -64,4 +74,8 @@ export function apply(raw: Context): void {
       </div>
     ),
   )), 'arch-team-agent-network: tab body')
+  ctx.effect(() => ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register(
+    { name: 'conversation.session.header.actions', id: 'arch-team-session-status', order: 15 },
+    (props: SessionHeaderActionProps) => <SessionStatusAction sessionId={props.sessionId} />,
+  )), 'arch-team-agent-network: session header status')
 }
