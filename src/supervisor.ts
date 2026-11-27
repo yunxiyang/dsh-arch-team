@@ -95,8 +95,12 @@ export class Supervisor {
   }
 
   private async stopAllLoops(rootId: SessionId): Promise<void> {
+    const state = this.store.read(rootId)
+    const memberIds = new Set(state?.role === 'architect' && state.team.state === 'ready'
+      ? Object.values(state.team.members).flatMap(member => member ? [member.childId] : [])
+      : [])
     const agents = this.ctx.agents.list().filter(agent => {
-      if (agent.id === rootId) return true
+      if (agent.id === rootId || memberIds.has(agent.id)) return true
       try {
         return this.ctx.subagents.rootOf(agent).id === rootId
       } catch {
@@ -107,7 +111,7 @@ export class Supervisor {
     for (const agent of agents) {
       try {
         // Cancel also clears pending inbox items when the agent is already idle.
-        agent.cancel({ kind: 'hook', reason: 'arch-team ledger recovery' })
+        agent.cancel({ kind: 'hook', reason: 'arch-team generation stop' })
       } catch (error: unknown) {
         failures.push(error)
       }
@@ -117,7 +121,7 @@ export class Supervisor {
       if (result.status === 'rejected') failures.push(result.reason)
     }
     if (failures.length > 0) {
-      throw new AggregateError(failures, `Team ${rootId}: failed to stop all active loops for ledger recovery`)
+      throw new AggregateError(failures, `Team ${rootId}: failed to stop all active loops`)
     }
   }
 
@@ -137,40 +141,62 @@ export class Supervisor {
     await this.stopAllLoops(rootId)
     this.cancelQuestions(rootId)
     await this.ledger.reset(rootId)
+    await this.notifyArchitect(rootId, [
+      'Supervisor 提醒',
+      '',
+      noticeOrigin,
+      '',
+      '团队账本完整性校验失败，本次团队工作已经终止。',
+      `原因：${error.message}`,
+      '所有运行中的团队 Agent 已经停止，团队账本已经恢复到空白状态，旧任务不会重放。',
+      '',
+      '请基于当前 Session 中已经确认的进度向用户说明：',
+      '- 已经完成或确认的内容；',
+      '- 尚未完成或无法确认的部分；',
+      '- 本次团队工作已经停止。',
+      '',
+      '然后询问用户下一步要做什么。',
+    ].join('\n'), 'Team ledger integrity failure')
+  }
+
+  private async stopRuntimeFailedTeam(
+    rootId: SessionId,
+    role: WakeRole,
+    sessionId: SessionId,
+    error: unknown,
+  ): Promise<void> {
+    const detail = error instanceof Error ? error.message : String(error)
+    this.ctx.logger.error(`arch-team member runtime recovery failed for ${role} ${sessionId} in ${rootId}: ${detail}`)
+    await this.markStopped(rootId)
+    this.cancelQuestions(rootId)
+    await this.stopAllLoops(rootId)
+    await this.ledger.settleTeam(rootId)
+    await this.notifyArchitect(rootId, [
+      '这是插件注入的提醒，不是用户的输入。',
+      `成员 ${role} 的运行时无法恢复，本次团队工作已经停止。`,
+      `原因：${detail}`,
+      '团队交互已经结清，本次不会自动重试，旧任务不会重放。',
+      '',
+      '请基于当前 Session 中已经确认的进度向用户说明，并询问用户下一步要做什么。',
+    ].join('\n'), 'Team member runtime recovery failure')
+  }
+
+  private async notifyArchitect(rootId: SessionId, text: string, summary: string): Promise<void> {
     let root = this.ctx.agents.get(rootId)
     if (!root) {
       try {
         root = await this.ensureRoot(rootId)
       } catch (resumeError: unknown) {
-        this.ctx.logger.error(`arch-team supervisor could not notify corrupted team ${rootId}: ${String(resumeError)}`)
+        this.ctx.logger.error(`arch-team supervisor could not notify team ${rootId}: ${String(resumeError)}`)
         return
       }
     }
-    if (!root) return
     root.followup(createUserMessage({
-      content: [{
-        type: 'text',
-        text: [
-          'Supervisor 提醒',
-          '',
-          noticeOrigin,
-          '',
-          '团队账本完整性校验失败，本次团队工作已经终止。',
-          `原因：${error.message}`,
-          '所有运行中的团队 Agent 已经停止，团队账本已经恢复到空白状态，旧任务不会重放。',
-          '',
-          '请基于当前 Session 中已经确认的进度向用户说明：',
-          '- 已经完成或确认的内容；',
-          '- 尚未完成或无法确认的部分；',
-          '- 本次团队工作已经停止。',
-          '',
-          '然后询问用户下一步要做什么。',
-        ].join('\n'),
-      }],
+      content: [{ type: 'text', text }],
       source: {
         kind: 'arch-team-supervisor',
         form: 'notice',
-        summary: 'Team ledger integrity failure',
+        summary,
         rootSessionId: rootId,
       },
     }))
@@ -315,10 +341,10 @@ export class Supervisor {
     const current = this.credits(rootId, role)
     if (current.length === 0) return
     const text = this.notice(current)
-    if (agent) {
-      if (agent.status !== 'idle') return
-      if (agent.inbox.nextTurn.length > 0 || agent.inbox.nextStep.length > 0) return
-      agent.followup(createUserMessage({
+    if (role === 'architect') {
+      if (root.status !== 'idle') return
+      if (root.inbox.nextTurn.length > 0 || root.inbox.nextStep.length > 0) return
+      root.followup(createUserMessage({
         content: [{ type: 'text', text }],
         source: {
           kind: 'arch-team-supervisor',
@@ -327,19 +353,37 @@ export class Supervisor {
           rootSessionId: rootId,
         },
       }))
-      this.ctx.logger.info(`arch-team supervisor woke ${role} ${agent.id} for team ${rootId}`)
+      this.ctx.logger.info(`arch-team supervisor woke architect ${root.id} for team ${rootId}`)
       return
     }
-    let sessionId = rootId
-    if (role !== 'architect') {
-      const member = state.team.members[role]
-      if (!member) return
-      sessionId = SessionId(member.childId)
+    const member = state.team.members[role]
+    if (!member) return
+    const sessionId = SessionId(member.childId)
+    // A live Agent object can outlive its host subagent runtime. Route every
+    // specialist wake through the host runtime so ownership is restored or rejected.
+    if (agent && this.hasRuntimeOwner(agent, root)) {
+      if (agent.status !== 'idle') return
+      if (agent.inbox.nextTurn.length > 0 || agent.inbox.nextStep.length > 0) return
     }
-    const messageId = await this.ctx.subagents.sendMessage(root, sessionId, [{ type: 'text', text }], {
-      signal: this.abort.signal,
-    })
+    let messageId: string
+    try {
+      messageId = await this.ctx.subagents.sendMessage(root, sessionId, [{ type: 'text', text }], {
+        signal: this.abort.signal,
+      })
+    } catch (error: unknown) {
+      if (this.abort.signal.aborted || this.disposed) throw error
+      await this.stopRuntimeFailedTeam(rootId, role, sessionId, error)
+      return
+    }
     this.ctx.logger.info(`arch-team supervisor restored and woke ${role} ${sessionId} for team ${rootId}: ${messageId}`)
+  }
+
+  private hasRuntimeOwner(agent: Agent, root: Agent): boolean {
+    try {
+      return this.ctx.subagents.rootOf(agent) === root
+    } catch {
+      return false
+    }
   }
 
   private notice(credits: readonly LedgerEntry[]): string {

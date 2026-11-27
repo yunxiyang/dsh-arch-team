@@ -157,6 +157,7 @@ Supervisor 处理正常运行之外的停止：
 - `user` 通道不参与 Supervisor 唤醒；
 - 架构师 idle、`activeTask=true`、`waitingUser=false` 且整个团队账本所有 entries 为 0 时，注入收口提醒；
 - 欠账未清除时允许重复唤醒；
+- 专业成员通过宿主子代理运行时唤醒；宿主明确无法恢复成员时，停止当前一代团队工作，结清团队交互并通知架构师一次，不自动重试；
 - Supervisor 提醒说明它由插件注入，不是用户的输入；
 - Supervisor 提醒本身不产生团队交互，也不修改账本。
 
