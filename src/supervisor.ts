@@ -41,6 +41,7 @@ export class Supervisor {
     private readonly ledger: LedgerService,
     private readonly teams: TeamService,
     private readonly cancelQuestions: (rootId: SessionId) => void,
+    private readonly memberStopping: (rootId: SessionId, memberId: SessionId) => boolean,
   ) {}
 
   start(intervalMs = 1000): void {
@@ -263,6 +264,7 @@ export class Supervisor {
         const member = state.team.members[role]
         if (!member) continue
         sessionId = SessionId(member.childId)
+        if (this.memberStopping(rootId, sessionId)) continue
       }
       const agent = this.ctx.agents.get(sessionId)
       if (agent?.status === 'running') continue

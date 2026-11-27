@@ -153,7 +153,10 @@ operations -> operator
 
 ```text
 delegate
+member_stop
 ```
+
+`member_stop` 是指挥官对单个直属成员的打断，不是新的业务消息类型。成员当前分派过期或方向错误时，指挥官通过它取消成员 loop、取消等待中的问题，并结清 commander↔member 的 `task/question`；其他成员和架构师的 `work` 不受影响。停止不启动新 turn，也不要求成员补交报告。
 
 专业成员到指挥官：
 

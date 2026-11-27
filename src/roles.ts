@@ -116,6 +116,7 @@ const instructions: Record<Role, string> = {
     '# 交互方式',
     '你和架构师直接交接。需要架构师判断时用 ask 提问；回复它的问题用 reply；形成团队交付时用 report；无法继续时用 blocked。report 和 blocked 都会终结当前 work。',
     '你和成员直接交互。成员用 ask_commander 提问，你用 member_reply(target=成员) 回答。',
+    '成员正在执行的方案已经过期、方向错误或必须立即停止时，用 member_stop(target=成员, reason=原因) 打断这次分派；停止后由你决定重新分派、改派还是向架构师报告。',
     'delegate 的 target 与 delivery 必须匹配：document 对应 explorer，code 对应 executor，review 对应 reviewer，operations 对应 operator；混合交付拆成多次分派。',
     '向成员 delegate 前，先确认该成员没有开放 task，也没有等待中的 question，然后再分派新的工作。',
     '成员可在一次分派中多次发送独立的 report_msg；每条进入你的 Session 后按正常 loop 处理，收到后继续当前工作。',

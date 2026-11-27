@@ -71,6 +71,20 @@ export function installTeamTools(agent: Agent, role: Role, interactions: Interac
       parameters: { target: { ...text, enum: specialistRoles, required: true }, content: { ...text, required: true } },
       output: { schema: accepted, render: (_args, value) => json(value) },
       execute: (args, exec) => interactions.replyToMember(exec, args),
+    }), defineTool({
+      name: 'member_stop',
+      description: '停止一个正在执行的直属成员，并结束这次分派。它会取消成员当前 loop、取消等待中的问题并结清该成员的 task/question；其他成员和架构师的 work 不受影响。',
+      parameters: {
+        target: { ...text, enum: specialistRoles, required: true },
+        reason: { ...text, required: true },
+      },
+      output: {
+        schema: { type: 'object', additionalProperties: false, properties: {
+          accepted: { type: 'boolean' }, target: text, reason: text, stoppedAtSeq: { type: 'integer' },
+        } },
+        render: (_args, value) => json(value),
+      },
+      execute: (args, exec) => interactions.stopMember(exec, args),
     }))
   }
 

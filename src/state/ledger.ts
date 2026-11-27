@@ -78,6 +78,27 @@ export class LedgerService {
     })
   }
 
+  async settleMember(rootId: SessionId, member: LedgerNode): Promise<Ledger | null> {
+    return this.store.withTeamLock(rootId, async tx => {
+      const current = tx.readLedger(rootId)
+      if (!current) return null
+      this.assertBalanced(current)
+      this.assertSingleOpen(current)
+      const next: Ledger = {
+        ...current,
+        revision: current.revision + 1,
+        entries: current.entries.map(entry => teamChannels.has(entry.channel)
+          && ((entry.node === 'commander' && entry.peer === member)
+            || (entry.node === member && entry.peer === 'commander'))
+          ? { ...entry, balance: 0 }
+          : entry),
+      }
+      this.assertBalanced(next)
+      await tx.updateLedger(rootId, () => next)
+      return next
+    })
+  }
+
   read(rootId: SessionId): Ledger | null {
     return this.store.readLedger(rootId)
   }

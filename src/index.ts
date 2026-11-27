@@ -20,7 +20,14 @@ export async function apply(ctx: Context): Promise<void> {
   const team = new TeamService(ctx, store)
   const ledger = new LedgerService(store)
   const interactionsRef: { current?: Interactions } = {}
-  const supervisor = new Supervisor(ctx, store, ledger, team, rootId => interactionsRef.current?.cancelQuestions(rootId))
+  const supervisor = new Supervisor(
+    ctx,
+    store,
+    ledger,
+    team,
+    rootId => interactionsRef.current?.cancelQuestions(rootId),
+    (rootId, memberId) => interactionsRef.current?.isMemberStopping(rootId, memberId) ?? false,
+  )
   const interactions = new Interactions(ctx, store, team, ledger, rootId => supervisor.stopTeam(rootId))
   interactionsRef.current = interactions
   watchLedgerState(ctx, store, ledger)

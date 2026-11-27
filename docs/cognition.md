@@ -38,6 +38,8 @@ dsh-arch-team 是一个运行在 DeepSeek Harness 上的固定团队插件。
    - `report_msg`
    - `report_close`
 
+指挥官可以用 `member_stop(target, reason)` 打断一个直属成员。它不创建新的业务交互，只取消该成员当前执行并结清 commander↔member 的 `task/question`。
+
 架构师在当前 work 存在时可以用 `team_handoff(kind=supplement)` 追加要求；它只发送补充消息，不建立新的 work，也不改变活动任务。
 
 新的 work 只要求当前没有开放的 work；`activeTask=true` 表示团队会话仍活动，不阻止开始下一项 work。指挥官向成员分派前，目标成员必须没有开放 task，也没有等待中的 question。

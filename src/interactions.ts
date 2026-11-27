@@ -33,6 +33,7 @@ export class TeamError extends Error {
 
 export class Interactions {
   private readonly questions = new Map<SessionIdType, PromiseWithResolvers<string>>()
+  private readonly stopping = new Map<SessionIdType, SessionIdType>()
   private disposed = false
 
   constructor(
@@ -96,6 +97,9 @@ export class Interactions {
       )
     }
     const target = SessionId(this.member(team, input.target).childId)
+    if (this.isMemberStopping(team.rootId, target)) {
+      throw new TeamError(`${input.target} 正在停止，请等待停止完成后再分派。`, 'ARCH_MEMBER_STOPPING')
+    }
     if (this.ledger.balance(team.rootId, input.target, 'commander', 'task') > 0) {
       throw new TeamError(
         `delegate 被拒绝：${input.target} 当前有未结束的分派。请等待它调用 report_close；如果它正在提问，先完成 member_reply。`,
@@ -128,6 +132,42 @@ export class Interactions {
     return { accepted: true as const, target: input.target }
   }
 
+  async stopMember(exec: ToolRunContext, input: { target: MemberRole; reason: string }) {
+    if (!exec.agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
+    const team = await this.teams.contextOf(exec.agent)
+    if (team.role !== 'commander') throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
+    this.assertActive(team)
+    if (input.target === 'commander') {
+      throw new TeamError('member_stop 被拒绝：请选择 explorer、executor、reviewer 或 operator。', 'ARCH_BAD_REFERENCE')
+    }
+    const member = this.member(team, input.target)
+    const target = SessionId(member.childId)
+    if (this.isMemberStopping(team.rootId, target)) {
+      throw new TeamError(`${input.target} 正在停止，请等待当前停止操作结束。`, 'ARCH_MEMBER_STOPPING')
+    }
+    if (this.ledger.balance(team.rootId, 'commander', input.target, 'task') === 0) {
+      throw new TeamError(`member_stop 被拒绝：commander 当前没有交给 ${input.target} 未结束的分派。`, 'ARCH_LEDGER_NO_DEBT')
+    }
+    this.stopping.set(target, team.rootId)
+    try {
+      this.cancelQuestion(target)
+      this.ctx.subagents.interrupt(target, { kind: 'ancestor', agent: exec.agent })
+      const agent = this.ctx.agents.get(target)
+      if (agent) await agent.whenIdle()
+      await this.ledger.settleMember(team.rootId, input.target)
+      const stoppedAtSeq = agent?.session.seq
+      this.ctx.logger.info(`arch-team commander stopped ${input.target} ${target} in ${team.rootId} at seq ${String(stoppedAtSeq)}: ${input.reason}`)
+      return {
+        accepted: true as const,
+        target: input.target,
+        reason: input.reason,
+        ...stoppedAtSeq === undefined ? {} : { stoppedAtSeq },
+      }
+    } finally {
+      if (this.stopping.get(target) === team.rootId) this.stopping.delete(target)
+    }
+  }
+
   async askCommander(exec: ToolRunContext, input: { question: string }) {
     if (!exec.agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
     const team = await this.teams.contextOf(exec.agent)
@@ -135,6 +175,7 @@ export class Interactions {
       throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
     }
     this.assertActive(team)
+    this.assertNotStopping(team.rootId, exec.agent.id)
     const commanderId = SessionId(this.member(team, 'commander').childId)
     if (this.questions.has(exec.agent.id)) {
       throw new TeamError('ask_commander 被拒绝：你已有一个问题在等待回复。请等待 member_reply，或先用 report_msg 发送补充信息。', 'ARCH_BAD_REFERENCE')
@@ -161,6 +202,7 @@ export class Interactions {
       throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
     }
     this.assertActive(team)
+    this.assertNotStopping(team.rootId, exec.agent.id)
     const commanderId = SessionId(this.member(team, 'commander').childId)
     if (this.ledger.balance(team.rootId, team.role, 'commander', 'task') <= 0) {
       throw new TeamError(
@@ -179,6 +221,7 @@ export class Interactions {
       throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
     }
     this.assertActive(team)
+    this.assertNotStopping(team.rootId, exec.agent.id)
     const commanderId = SessionId(this.member(team, 'commander').childId)
     if (this.ledger.balance(team.rootId, team.role, 'commander', 'task') <= 0) {
       throw new TeamError(
@@ -266,11 +309,12 @@ export class Interactions {
     for (const member of Object.values(state.team.members)) {
       if (!member) continue
       const sessionId = SessionId(member.childId)
-      const waiter = this.questions.get(sessionId)
-      if (!waiter) continue
-      this.questions.delete(sessionId)
-      waiter.reject(new TeamError('Team work stopped', 'ARCH_STOPPED'))
+      this.cancelQuestion(sessionId)
     }
+  }
+
+  isMemberStopping(rootId: SessionIdType, memberId: SessionIdType): boolean {
+    return this.stopping.get(memberId) === rootId
   }
 
   async recordUserInput(agent: Agent, count: number): Promise<void> {
@@ -319,6 +363,19 @@ export class Interactions {
     if (team.root.activeTask !== true) {
       throw new TeamError('当前没有进行中的团队工作。请等待架构师发起新的 work。', 'ARCH_WORK_NOT_FOUND')
     }
+  }
+
+  private assertNotStopping(rootId: SessionIdType, memberId: SessionIdType): void {
+    if (this.isMemberStopping(rootId, memberId)) {
+      throw new TeamError('当前分派正在停止，请等待停止操作完成。', 'ARCH_MEMBER_STOPPING')
+    }
+  }
+
+  private cancelQuestion(memberId: SessionIdType): void {
+    const waiter = this.questions.get(memberId)
+    if (!waiter) return
+    this.questions.delete(memberId)
+    waiter.reject(new TeamError('Team task stopped', 'ARCH_STOPPED'))
   }
 
   private member(team: Team, role: MemberRole): { childId: string; messageId: string } {
