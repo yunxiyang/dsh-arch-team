@@ -24,7 +24,7 @@ declare module '@deepseek-ai/dsh-llm' {
 
 const wakeRoles: readonly WakeRole[] = ['architect', 'commander', ...specialistRoles]
 const wakeChannels: readonly LedgerChannel[] = ['work', 'question', 'task']
-const noticeOrigin = '这是 dsh-arch-team 插件注入的 Supervisor 提醒，不是用户输入或用户指令。'
+const noticeOrigin = '这是插件注入的提醒，不是用户的输入。'
 
 export class Supervisor {
   private queued = false
@@ -264,15 +264,10 @@ export class Supervisor {
       content: [{
         type: 'text',
         text: [
-          'Supervisor 提醒',
-          '',
-          noticeOrigin,
-          '',
-          '团队工作仍处于活动状态，但当前没有开放的团队交互，也没有登记等待用户。',
-          '',
-          '请通过工具明确本次 turn 的结束方式：',
+          '这是插件注入的提醒，不是用户的输入。',
+          '请通过工具明确上次 turn 的结束方式：',
           '- 工作已经完成：调用 team_finish；',
-          '- 需要用户输入：调用 waiting_user 后结束当前 turn；',
+          '- 需要用户输入：调用 waiting_user；',
           '- 还需要团队执行：发起相应的团队交互。',
         ].join('\n'),
       }],
