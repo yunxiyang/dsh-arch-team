@@ -25,6 +25,13 @@ declare module '@deepseek-ai/dsh-llm' {
 const wakeRoles: readonly WakeRole[] = ['architect', 'commander', ...specialistRoles]
 const wakeChannels: readonly LedgerChannel[] = ['work', 'question', 'task']
 const noticeOrigin = '这是插件注入的提醒，不是用户的输入。'
+const maxConsecutiveReminders = 20
+
+interface ReminderState {
+  revision: number
+  counts: Map<WakeRole, number>
+  exhausted: Set<WakeRole>
+}
 
 export class Supervisor {
   private queued = false
@@ -34,6 +41,7 @@ export class Supervisor {
   private readonly abort = new AbortController()
   private readonly resumed = new Map<SessionId, AgentHandle>()
   private readonly resuming = new Map<SessionId, Promise<Agent>>()
+  private readonly reminders = new Map<SessionId, ReminderState>()
 
   constructor(
     private readonly ctx: Context,
@@ -138,11 +146,7 @@ export class Supervisor {
   private async stopCorruptTeam(rootId: SessionId, error: LedgerError): Promise<void> {
     const broken = this.ledger.read(rootId)
     this.ctx.logger.error(`arch-team corrupt ledger snapshot for ${rootId}: ${JSON.stringify(broken)}`)
-    await this.markStopped(rootId)
-    await this.stopAllLoops(rootId)
-    this.cancelQuestions(rootId)
-    await this.ledger.reset(rootId)
-    await this.notifyArchitect(rootId, [
+    await this.terminateTeam(rootId, () => this.ledger.reset(rootId), [
       'Supervisor 提醒',
       '',
       noticeOrigin,
@@ -168,11 +172,7 @@ export class Supervisor {
   ): Promise<void> {
     const detail = error instanceof Error ? error.message : String(error)
     this.ctx.logger.error(`arch-team member runtime recovery failed for ${role} ${sessionId} in ${rootId}: ${detail}`)
-    await this.markStopped(rootId)
-    this.cancelQuestions(rootId)
-    await this.stopAllLoops(rootId)
-    await this.ledger.settleTeam(rootId)
-    await this.notifyArchitect(rootId, [
+    await this.terminateTeam(rootId, () => this.ledger.settleTeam(rootId), [
       '这是插件注入的提醒，不是用户的输入。',
       `成员 ${role} 的运行时无法恢复，本次团队工作已经停止。`,
       `原因：${detail}`,
@@ -180,6 +180,35 @@ export class Supervisor {
       '',
       '请基于当前 Session 中已经确认的进度向用户说明，并询问用户下一步要做什么。',
     ].join('\n'), 'Team member runtime recovery failure')
+  }
+
+  private async stopReminderExhaustedTeam(rootId: SessionId, role: WakeRole): Promise<void> {
+    const ledger = this.ledger.read(rootId)
+    this.ctx.logger.error(`arch-team reminder limit snapshot for ${role} in ${rootId}: ${JSON.stringify(ledger)}`)
+    await this.terminateTeam(rootId, () => this.ledger.settleTeam(rootId), [
+      '这是插件注入的提醒，不是用户的输入。',
+      `节点 ${role} 的连续提醒已经达到 ${maxConsecutiveReminders} 次，团队账本没有变化，本次团队工作已经停止。`,
+      '团队交互已经结清，本次不会自动重试，旧任务不会重放。',
+      '',
+      '请基于当前 Session 中已经确认的进度向用户说明，并询问用户下一步要做什么。',
+    ].join('\n'), 'Team supervisor reminder limit reached')
+  }
+
+  private async terminateTeam(
+    rootId: SessionId,
+    settleLedger: () => Promise<unknown>,
+    text: string,
+    summary: string,
+  ): Promise<void> {
+    await this.markStopped(rootId)
+    this.cancelQuestions(rootId)
+    await this.stopAllLoops(rootId)
+    try {
+      await settleLedger()
+    } finally {
+      this.reminders.delete(rootId)
+    }
+    await this.notifyArchitect(rootId, text, summary)
   }
 
   private async notifyArchitect(rootId: SessionId, text: string, summary: string): Promise<void> {
@@ -234,6 +263,7 @@ export class Supervisor {
       if (archived.has(id)) continue
       if (state.role !== 'architect' || state.activeTask !== true || state.team.state !== 'ready') continue
       try {
+        this.observeLedger(SessionId(id))
         this.ledger.assertValid(SessionId(id))
         if (!this.hasTeamCredits(SessionId(id))) {
           await this.inspectArchitectIdle(SessionId(id), state)
@@ -340,8 +370,11 @@ export class Supervisor {
     if (state?.role !== 'architect' || state.activeTask !== true || state.team.state !== 'ready') return
     if (this.ctx.workspaceRegistry.archivedSessionIds.includes(rootId)) return
     this.ledger.assertValid(rootId)
+    const revision = this.ledger.read(rootId)?.revision ?? 0
     const current = this.credits(rootId, role)
     if (current.length === 0) return
+    const reminder = this.reminders.get(rootId)
+    if (reminder?.revision === revision && reminder.exhausted.has(role)) return
     const text = this.notice(current)
     if (role === 'architect') {
       if (root.status !== 'idle') return
@@ -355,7 +388,11 @@ export class Supervisor {
           rootSessionId: rootId,
         },
       }))
+      const exhausted = this.recordReminder(rootId, role, revision)
       this.ctx.logger.info(`arch-team supervisor woke architect ${root.id} for team ${rootId}`)
+      if (exhausted && (this.ledger.read(rootId)?.revision ?? 0) === revision) {
+        await this.stopReminderExhaustedTeam(rootId, role)
+      }
       return
     }
     const member = state.team.members[role]
@@ -377,7 +414,36 @@ export class Supervisor {
       await this.stopRuntimeFailedTeam(rootId, role, sessionId, error)
       return
     }
+    const exhausted = this.recordReminder(rootId, role, revision)
     this.ctx.logger.info(`arch-team supervisor restored and woke ${role} ${sessionId} for team ${rootId}: ${messageId}`)
+    if (exhausted && (this.ledger.read(rootId)?.revision ?? 0) === revision) {
+      await this.stopReminderExhaustedTeam(rootId, role)
+    }
+  }
+
+  private observeLedger(rootId: SessionId): void {
+    const revision = this.ledger.read(rootId)?.revision ?? 0
+    const current = this.reminders.get(rootId)
+    if (current?.revision === revision) return
+    this.reminders.delete(rootId)
+  }
+
+  private recordReminder(rootId: SessionId, role: WakeRole, revision: number): boolean {
+    if ((this.ledger.read(rootId)?.revision ?? 0) !== revision) return false
+    let state = this.reminders.get(rootId)
+    if (state?.revision !== revision) {
+      state = { revision, counts: new Map(), exhausted: new Set() }
+      this.reminders.set(rootId, state)
+    }
+    const count = (state.counts.get(role) ?? 0) + 1
+    state.counts.set(role, count)
+    if (count < maxConsecutiveReminders || state.exhausted.has(role)) return false
+    state.exhausted.add(role)
+    this.ctx.logger.error(
+      `arch-team supervisor reminder limit reached for ${role} in ${rootId}: `
+      + `${count} consecutive reminders without a ledger revision change`,
+    )
+    return true
   }
 
   private hasRuntimeOwner(agent: Agent, root: Agent): boolean {

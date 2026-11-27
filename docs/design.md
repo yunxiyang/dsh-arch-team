@@ -413,6 +413,8 @@ waitingUser = false
 
 同一节点同一时刻只允许一次已经进入 inbox 的唤醒。节点再次 idle 后，如果余额仍未清除，继续唤醒。
 
+Supervisor 按“团队根 + 节点”记录当前账本 revision 下的连续成功提醒次数。提醒成功进入目标 inbox 后计数；账本 revision 一旦变化，全部计数清零。同一节点连续成功提醒达到 20 次且账本没有变化时，判定为 Supervisor 无法推动当前交互，终止当前一代团队工作。
+
 ### 8.5 提醒内容
 
 Supervisor 提醒只说明：
