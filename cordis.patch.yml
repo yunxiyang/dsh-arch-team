@@ -21,8 +21,12 @@
               compaction: true
               toolResultPruner: true
             config:
-              - id: compaction-basic
-                name: '@deepseek-ai/dsh-compaction-basic'
+              - id: architect-compaction
+                name: 'dsh-arch-team/architect-compaction'
+                config:
+                  dedupWindow: 3
+                  retainTokens: 131072
+                  maxTokens: 16384
               - id: command-compact
                 name: '@deepseek-ai/dsh-command-compact'
               - id: tool-result-pruner

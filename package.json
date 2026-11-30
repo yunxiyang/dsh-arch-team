@@ -8,6 +8,7 @@
   "types": "./lib/index.d.ts",
   "exports": {
     ".": { "types": "./lib/index.d.ts", "default": "./lib/index.js" },
+    "./architect-compaction": { "types": "./lib/architect-compaction.d.ts", "default": "./lib/architect-compaction.js" },
     "./client": "./lib/client.js",
     "./package.json": "./package.json"
   },
@@ -29,6 +30,7 @@
   "engines": { "node": ">=24.9.0", "dsh": ">=0.2.2-rc.1 <0.3.0" },
   "packageManager": "pnpm@11.23.0",
   "scripts": {
+    "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "build": "tsdown",
     "check": "pnpm typecheck && pnpm build"
@@ -45,6 +47,8 @@
     "@deepseek-ai/dsh-client-ui-session": ">=0.2.2-rc.1 <0.3.0",
     "@deepseek-ai/dsh-client-ui-sidebar-right": ">=0.2.2-rc.1 <0.3.0",
     "@deepseek-ai/dsh-client-ui-slots": ">=0.2.2-rc.1 <0.3.0",
+    "@deepseek-ai/dsh-compaction": ">=0.2.2-rc.1 <0.3.0",
+    "@deepseek-ai/dsh-compaction-basic": ">=0.2.2-rc.1 <0.3.0",
     "@deepseek-ai/dsh-fs": ">=0.2.2-rc.1 <0.3.0",
     "@deepseek-ai/dsh-llm": ">=0.2.2-rc.1 <0.3.0",
     "@deepseek-ai/dsh-session": ">=0.2.2-rc.1 <0.3.0",
@@ -55,8 +59,10 @@
     "@deepseek-ai/dsh-system-prompt": ">=0.2.2-rc.1 <0.3.0",
     "@deepseek-ai/dsh-storage-domain": ">=0.2.2-rc.1 <0.3.0",
     "@deepseek-ai/dsh-tools": ">=0.2.2-rc.1 <0.3.0",
+    "@deepseek-ai/dsh-token-meter": ">=0.2.2-rc.1 <0.3.0",
     "@deepseek-ai/dsh-workspace": ">=0.2.2-rc.1 <0.3.0",
     "@deepseek-ai/dsh-working-directory": ">=0.2.2-rc.1 <0.3.0",
+    "@deepseek-ai/schemastery": "^3.19.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },
@@ -74,6 +80,8 @@
     "@deepseek-ai/dsh-client-ui-session": "link:../deepseek-harness/packages/client/ui-session",
     "@deepseek-ai/dsh-client-ui-sidebar-right": "link:../deepseek-harness/packages/client/ui-sidebar-right",
     "@deepseek-ai/dsh-client-ui-slots": "link:../deepseek-harness/packages/client/ui-slots",
+    "@deepseek-ai/dsh-compaction": "link:../deepseek-harness/packages/compaction/compaction",
+    "@deepseek-ai/dsh-compaction-basic": "link:../deepseek-harness/packages/compaction/compaction-basic",
     "@deepseek-ai/dsh-fs": "link:../deepseek-harness/packages/fs/fs",
     "@deepseek-ai/dsh-llm": "link:../deepseek-harness/packages/llm/llm",
     "@deepseek-ai/dsh-session": "link:../deepseek-harness/packages/core/session",
@@ -87,8 +95,10 @@
     "@deepseek-ai/dsh-subagent-spawn-in-process": "link:../deepseek-harness/packages/subagent/subagent-spawn-in-process",
     "@deepseek-ai/dsh-system-prompt": "link:../deepseek-harness/packages/core/system-prompt",
     "@deepseek-ai/dsh-tools": "link:../deepseek-harness/packages/core/tools",
+    "@deepseek-ai/dsh-token-meter": "link:../deepseek-harness/packages/llm/token-meter",
     "@deepseek-ai/dsh-workspace": "link:../deepseek-harness/packages/workspace/workspace",
     "@deepseek-ai/dsh-working-directory": "link:../deepseek-harness/packages/session/working-directory",
+    "@deepseek-ai/schemastery": "link:../deepseek-harness/vendor/schemastery",
     "@types/node": "22.20.0",
     "@types/react": "18.3.31",
     "@types/react-dom": "18.3.7",

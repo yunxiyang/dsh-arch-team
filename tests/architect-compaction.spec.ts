@@ -1,0 +1,391 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { CompactionId, compactCheckpointSource } from '@deepseek-ai/dsh-compaction'
+import {
+  createAssistantMessage,
+  createUserMessage,
+  type Message,
+} from '@deepseek-ai/dsh-llm'
+import {
+  SessionSeq,
+  deriveEventMessage,
+  type SessionEvent,
+} from '@deepseek-ai/dsh-session'
+import {
+  extractArchitectSource,
+  segmentSource,
+  type SourceEntry,
+} from '../src/compaction/source.ts'
+import { ArchitectMemoryStore } from '../src/compaction/store.ts'
+
+const roots: string[] = []
+
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+})
+
+function event<T extends SessionEvent['type']>(
+  seq: number,
+  type: T,
+  data: Extract<SessionEvent, { type: T }>['data'],
+  extra: Partial<SessionEvent> = {},
+): SessionEvent {
+  return {
+    seq: SessionSeq(seq),
+    time: seq + 1,
+    type,
+    data,
+    ...extra,
+  } as SessionEvent
+}
+
+function estimate(message: Message): number {
+  const text = message.content
+    .map(block => block.type === 'text' ? block.text : JSON.stringify(block))
+    .join('\n')
+  return Math.ceil(text.length / 2) + 8
+}
+
+describe('architect source extraction', () => {
+  it('reads append-origin log messages and skips checkpoint replacements', () => {
+    const user = createUserMessage({
+      content: [{ type: 'text', text: '实现架构师压缩' }],
+      source: { kind: 'user' },
+    })
+    const assistant = createAssistantMessage({
+      content: [{ type: 'text', text: '开始实现' }],
+      source: { provider: 'mock', model: 'mock' },
+    })
+    const checkpoint = createUserMessage({
+      content: [{ type: 'text', text: '旧 checkpoint 正文不应进入源历史' }],
+      source: compactCheckpointSource(CompactionId('checkpoint-1')),
+    })
+    const events = [
+      event(0, 'turn/start', { turn: 1 }),
+      event(1, 'user/message', user, { surfaceOp: 'append' }),
+      event(2, 'step/start', { turn: 1, step: 1 }),
+      event(3, 'assistant/message', {
+        turn: 1,
+        step: 1,
+        message: assistant,
+        stream: [],
+      }, { surfaceOp: 'append' }),
+      event(4, 'turn/end', { turn: 1, reason: { kind: 'completed' } }),
+      event(5, 'user/message', checkpoint, {
+        surfaceOp: { op: 'replace', startSeq: SessionSeq(1), endSeq: SessionSeq(3) },
+        sourceEventSeqs: [SessionSeq(1), SessionSeq(3)],
+      }),
+    ]
+    const session = {
+      id: 'source-test',
+      seq: events.length,
+      eventAt: (seq: SessionSeq) => events[Number(seq)],
+      deriveEventMessage: (candidate: SessionEvent) => deriveEventMessage(candidate),
+    }
+
+    const entries = extractArchitectSource(session, estimate, { throughSeq: 5 })
+
+    expect(entries.map(entry => [entry.seq, entry.role, entry.text])).toEqual([
+      [1, 'user', '实现架构师压缩'],
+      [3, 'assistant', '开始实现'],
+    ])
+    expect(entries.every((entry, index) => index === 0 || entry.seq > entries[index - 1]!.seq)).toBe(true)
+  })
+
+  it('continues from the recorded source boundary without repeating covered content', () => {
+    const events: SessionEvent[] = Array.from({ length: 30 }, (_, seq) =>
+      event(seq, 'session/end-seed', {}))
+    events[0] = event(0, 'turn/start', { turn: 1 })
+    events[1] = event(1, 'user/message', createUserMessage({
+      content: [{ type: 'text', text: 'covered' }],
+      source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    events[11] = event(11, 'turn/start', { turn: 2 })
+    events[12] = event(12, 'user/message', createUserMessage({
+      content: [{ type: 'text', text: 'new' }],
+      source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    const session = {
+      id: 'boundary-test',
+      seq: 30,
+      eventAt: (seq: SessionSeq) => events[Number(seq)],
+      deriveEventMessage: (candidate: SessionEvent) => deriveEventMessage(candidate),
+    }
+    const entries = extractArchitectSource(session, estimate, {
+      afterSeq: 10,
+      throughSeq: 29,
+    })
+    expect(entries.map(entry => entry.text)).toEqual(['new'])
+  })
+})
+
+describe('architect source segmentation', () => {
+  function source(turn: number, seq: number, tokens: number): SourceEntry {
+    return {
+      seq: SessionSeq(seq),
+      time: seq,
+      turn,
+      step: 1,
+      role: 'user',
+      sourceKind: 'user',
+      text: `turn ${turn}`,
+      tokens,
+    }
+  }
+
+  it('flushes complete segments and keeps a small newest tail', () => {
+    const { segments, tail } = segmentSource([
+      source(1, 1, 50 * 1024),
+      source(2, 2, 20 * 1024),
+    ])
+    expect(segments).toHaveLength(1)
+    expect(segments[0]?.startTurn).toBe(1)
+    expect(segments[0]?.endTurn).toBe(1)
+    expect(tail.map(entry => entry.turn)).toEqual([2])
+  })
+
+  it('keeps turns contiguous without regrouping equal turn numbers', () => {
+    const { segments, tail } = segmentSource([
+      source(1, 1, 50 * 1024),
+      source(2, 2, 50 * 1024),
+      source(1, 3, 50 * 1024),
+    ])
+    expect(segments.map(segment => [segment.startTurn, segment.endTurn])).toEqual([
+      [1, 1],
+      [2, 2],
+      [1, 1],
+    ])
+    expect(tail).toEqual([])
+  })
+})
+
+describe('architect memory store', () => {
+  it('preserves snapshot membership through merge and activation', () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-architect-memory-'))
+    roots.push(root)
+    const store = new ArchitectMemoryStore('session-test', join(root, 'memory.sqlite'))
+    const segment = {
+      index: 0,
+      entries: [],
+      startSeq: SessionSeq(1),
+      endSeq: SessionSeq(2),
+      startTurn: 1,
+      endTurn: 1,
+      startStep: 1,
+      endStep: 1,
+      tokens: 10,
+    }
+    const attemptKey = 'attempt-1'
+    const snapshot = store.openAttempt({
+      attemptKey,
+      sourceStartSeq: 1,
+      sourceThroughSeq: 2,
+      surfaceStartSeq: 1,
+      surfaceEndSeq: 2,
+    })
+    const summaryRun = store.beginRun({ attemptKey, segment, stage: 'summary' })
+    const facts = store.recordSummaryEvents(snapshot, summaryRun, [{
+      statement: '用户要求接入架构师压缩',
+      sources: ['E0001'],
+    }], new Map([['E0001', {
+      seq: SessionSeq(1),
+      time: 1,
+      turn: 1,
+      step: 1,
+      role: 'user',
+      sourceKind: 'user',
+      text: '接入架构师压缩',
+      tokens: 10,
+    }]]))
+    store.completeRun(summaryRun, { rawOutput: '{"facts":[]}' })
+    const history = store.snapshotHistory(snapshot.snapshotId)
+    const mergeRun = store.beginRun({ attemptKey, segment, stage: 'merge' })
+    store.applyMergeResults(snapshot, mergeRun, [{
+      newRef: 'N0001',
+      action: 'add',
+      history: [],
+      text: '架构师压缩已经进入接入阶段',
+    }], facts.map((fact, index) => ({
+      ...fact,
+      ref: `N${String(index + 1).padStart(4, '0')}`,
+    })), history)
+    store.completeRun(mergeRun, { rawOutput: '{"results":[]}' })
+    const rendered = store.renderSnapshot(snapshot.snapshotId, 128 * 1024)
+    store.markPending(snapshot.snapshotId, 'compaction-1')
+    store.activate({
+      snapshotId: snapshot.snapshotId,
+      compactionId: 'compaction-1',
+      checkpointSeq: 9,
+      sourceThroughSeq: 2,
+      sourceThroughTurn: 1,
+      sourceThroughStep: 1,
+    })
+
+    expect(rendered).toMatchObject({ factCount: 1, text: '- 架构师压缩已经进入接入阶段\n' })
+    expect(store.sessionState()).toMatchObject({
+      sourceThroughSeq: 2,
+      checkpointCompactionId: 'compaction-1',
+      activeSnapshotId: snapshot.snapshotId,
+    })
+    expect(store.activeSnapshot()).toMatchObject({
+      status: 'active',
+      factCount: 1,
+    })
+    store.close()
+  })
+
+  it('extends the exact staged lineage without losing completed segments', () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-architect-memory-adopt-'))
+    roots.push(root)
+    const store = new ArchitectMemoryStore('session-adopt', join(root, 'memory.sqlite'))
+    const segment = {
+      index: 0,
+      entries: [],
+      startSeq: SessionSeq(12),
+      endSeq: SessionSeq(1226),
+      startTurn: 1,
+      endTurn: 42,
+      startStep: 1,
+      endStep: 1,
+      tokens: 49_000,
+    }
+    const oldAttempt = 'old-attempt'
+    const oldSnapshot = store.openAttempt({
+      attemptKey: oldAttempt,
+      sourceStartSeq: 12,
+      sourceThroughSeq: 13034,
+      surfaceStartSeq: 10350,
+      surfaceEndSeq: 13034,
+    })
+    const summaryRun = store.beginRun({ attemptKey: oldAttempt, segment, stage: 'summary' })
+    const facts = store.recordSummaryEvents(oldSnapshot, summaryRun, [{
+      statement: '已有段结果继续有效',
+      sources: ['E0001'],
+    }], new Map([['E0001', {
+      seq: SessionSeq(12),
+      time: 12,
+      turn: 1,
+      step: 1,
+      role: 'user',
+      sourceKind: 'user',
+      text: '已有段结果',
+      tokens: 10,
+    }]]))
+    store.completeRun(summaryRun, { rawOutput: '{"facts":[]}' })
+    const mergeRun = store.beginRun({ attemptKey: oldAttempt, segment, stage: 'merge' })
+    store.applyMergeResults(oldSnapshot, mergeRun, [{
+      newRef: 'N0001',
+      action: 'add',
+      history: [],
+      text: '已有段结果继续有效',
+    }], facts.map((fact, index) => ({
+      ...fact,
+      ref: `N${String(index + 1).padStart(4, '0')}`,
+    })), [])
+    store.completeRun(mergeRun, { rawOutput: '{"results":[]}' })
+
+    const adopted = store.openAttempt({
+      attemptKey: oldAttempt,
+      sourceStartSeq: 12,
+      sourceThroughSeq: 14285,
+      surfaceStartSeq: 10350,
+      surfaceEndSeq: 14285,
+    })
+
+    expect(adopted.snapshotId).toBe(oldSnapshot.snapshotId)
+    expect(adopted.attemptKey).toBe(oldAttempt)
+    expect(adopted.sourceThroughSeq).toBe(14285)
+    expect(adopted.surfaceEndSeq).toBe(14285)
+    expect(store.segmentState(oldAttempt, 0, 'merge')).toMatchObject({
+      status: 'completed',
+      applied: 1,
+    })
+    expect(store.snapshotHistory(adopted.snapshotId).map(row => row.statement))
+      .toEqual(['已有段结果继续有效'])
+    store.close()
+  })
+
+  it('does not adopt staged state from a different attempt lineage', () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-architect-memory-lineage-'))
+    roots.push(root)
+    const store = new ArchitectMemoryStore('session-lineage', join(root, 'memory.sqlite'))
+    const oldSnapshot = store.openAttempt({
+      attemptKey: 'old-segmentation',
+      sourceStartSeq: 12,
+      sourceThroughSeq: 14285,
+      surfaceStartSeq: 10350,
+      surfaceEndSeq: 14285,
+    })
+    const nextSnapshot = store.openAttempt({
+      attemptKey: 'new-segmentation',
+      sourceStartSeq: 12,
+      sourceThroughSeq: 13711,
+      surfaceStartSeq: 10350,
+      surfaceEndSeq: 13711,
+    })
+
+    expect(nextSnapshot.snapshotId).not.toBe(oldSnapshot.snapshotId)
+    expect(nextSnapshot.attemptKey).toBe('new-segmentation')
+    expect(nextSnapshot.sourceThroughSeq).toBe(13711)
+    store.close()
+  })
+
+  it('limits dedup history to the configured number of recent windows', () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-architect-memory-window-'))
+    roots.push(root)
+    const store = new ArchitectMemoryStore('session-window', join(root, 'memory.sqlite'))
+    const attemptKey = 'window-attempt'
+    const snapshot = store.openAttempt({
+      attemptKey,
+      sourceStartSeq: 1,
+      sourceThroughSeq: 40,
+      surfaceStartSeq: 1,
+      surfaceEndSeq: 40,
+    })
+    const source = (seq: number) => ({
+      seq: SessionSeq(seq),
+      time: seq,
+      turn: seq,
+      step: 1,
+      role: 'user' as const,
+      sourceKind: 'user',
+      text: `source ${seq}`,
+      tokens: 10,
+    })
+    for (let index = 0; index < 4; index += 1) {
+      const segment = {
+        index,
+        entries: [],
+        startSeq: SessionSeq(index * 10 + 1),
+        endSeq: SessionSeq(index * 10 + 10),
+        startTurn: index + 1,
+        endTurn: index + 1,
+        startStep: 1,
+        endStep: 1,
+        tokens: 10,
+      }
+      const summaryRun = store.beginRun({ attemptKey, segment, stage: 'summary' })
+      const facts = store.recordSummaryEvents(snapshot, summaryRun, [{
+        statement: `window ${index}`,
+        sources: ['E0001'],
+      }], new Map([['E0001', source(index * 10 + 1)]]))
+      store.completeRun(summaryRun, { rawOutput: '{"facts":[]}' })
+      const mergeRun = store.beginRun({ attemptKey, segment, stage: 'merge' })
+      store.applyMergeResults(snapshot, mergeRun, [{
+        newRef: 'N0001',
+        action: 'add',
+        history: [],
+        text: `window ${index}`,
+      }], facts.map(fact => ({ ...fact, ref: 'N0001' })), [])
+      store.completeRun(mergeRun, { rawOutput: '{"results":[]}' })
+    }
+
+    expect(store.snapshotHistoryWindow(snapshot.snapshotId, 3, 3).map(row => row.statement))
+      .toEqual(['window 0', 'window 1', 'window 2'])
+    expect(store.snapshotHistoryWindow(snapshot.snapshotId, 4, 3).map(row => row.statement))
+      .toEqual(['window 1', 'window 2', 'window 3'])
+    store.close()
+  })
+})

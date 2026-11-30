@@ -1,0 +1,189 @@
+import { renderSourceSegment, type SourceEntry, type SourceSegment } from './source.ts'
+import type { MemoryRow } from './store.ts'
+
+export interface SummaryFact {
+  readonly statement: string
+  readonly sources: readonly string[]
+}
+
+export interface MergeResult {
+  readonly newRef: string
+  readonly action: 'add' | 'merge' | 'replace'
+  readonly history: readonly string[]
+  readonly text: string
+}
+
+export interface LlmReply {
+  readonly rawOutput: string
+  readonly usage?: {
+    readonly inputTokens: number
+    readonly outputTokens: number
+    readonly cacheReadTokens?: number
+    readonly cacheWriteTokens?: number
+    readonly reasoningTokens?: number
+    readonly totalTokens?: number
+  }
+}
+
+const SUMMARY_PROMPT = `你是架构师上下文的第一阶段压缩器。
+
+输入是一段按原始 Session log 顺序排列的高密度工作记录。你只负责理解这一段并提炼候选记忆；你不掌握历史，也不负责判断候选记忆是否与历史重复、冲突或应该放在哪个最终位置。后续合并阶段会完成这些判断。
+
+假设架构师看不到原始记录，只能阅读你提炼的候选记忆继续指挥工作。你要保留让他理解当前目标、关键决定、系统状态、工作阶段和下一步所必需的信息。
+
+信息来源：
+
+真实用户输入是最高优先级，即 role=user 且 source=user。用户表达的目标、决定、纠正、授权、权限边界、偏好、业务规则、任务范围和明确要求的下一步，都需要形成候选记忆。用户输入即使仍处于讨论阶段，只要形成了方向、判断或约束，也要保留。
+
+助手消息、团队消息、监督者消息、子代理完成通知和工具结果属于工作过程。它们用于理解执行结果和当前状态；只有当其中产生了新的确定结论、阶段结果、阻塞或下一步时，才形成候选记忆。
+
+用户表达可能带有反讽、责骂、抱怨、发泄或强烈情绪。处理这类内容时，先忽略情绪语气，提取用户真正表达的事实、判断、纠正、要求、阻塞或当前状态，再将其改写成中性、肯定、可继续工作的结论。候选记忆记录提炼后的事实和意图，不记录用户当时的情绪、脏话、讽刺表达或责骂原文。含义无法确定的纯情绪释放不形成候选记忆。
+
+例如：
+“这破东西又卡住了”提炼为当前存在阻塞，需要继续排查。
+“你可真会改，越改越坏”提炼为用户认为最近改动引入了回归，需要修正。
+“烦死了，先停一下”提炼为用户要求暂停当前工作。
+只有“操”“服了”这类没有具体指向的内容不形成候选记忆。
+
+提炼方式：
+
+按目标、决定、架构问题、职责边界、工作阶段和关键结果组织内容。把围绕同一主题的多轮消息理解成一个整体，不逐条复述原始事件，也不预设候选记忆数量。
+
+候选记忆应该处于架构师需要的抽象层级。保留目标和决定、架构关系和职责边界、当前阶段、重要结果、阻塞点和下一步。具体文件位置、行号、命令、退出码、字节数、哈希、用例数量和实现取证属于执行细节，通常不进入候选记忆。只有当用户明确把这些内容作为交付要求或架构约束时，才保留。
+
+每条候选记忆是一条独立的中文短句，表达一个完整主题。句子使用肯定语气直接陈述内容。原始记录中的禁止、否定、失败或错误经历，先提炼成当前成立的正向状态；无法稳定提炼的直接省略。
+
+本段内的过程性变化不写成流水账。直接记录本段得出的阶段结果、当前方向和仍需执行的事项，交给合并阶段与历史统一裁决。
+
+省略自我推理、重复确认、工具调用过程、无结论的权衡、仅为证明结论的临时统计，以及没有形成目标、决定、状态或下一步的讨论。
+
+不推测，不补写，不提出新建议。输出按本段主题内容的时间顺序排列。
+
+只输出 JSON，不要 Markdown 代码块，不要解释：
+{"facts":[{"text":"一条候选记忆","sources":["E0001","E0002"]}]}`
+
+const MERGE_PROMPT = `你是架构师记忆合并器。输入包含：
+- HISTORY：已经存在的当前记忆，每条带 H 编号。
+- NEW：刚刚从一段会话中提炼出的新状态，每条带 N 编号。
+
+任务：
+逐条处理每一条 NEW，并与 HISTORY 中表达同一事项的条目比较，输出当前应该成立的状态。
+
+动作定义：
+- add：HISTORY 中没有对应事项，新增 NEW。
+- merge：NEW 与 HISTORY 表达同一事项且内容相容，合并成一条更完整、更高层的状态。
+- replace：NEW 与 HISTORY 表达同一事项并且冲突，保留较晚的 NEW 状态，旧状态被取代。
+
+规则：
+- 每条 NEW 必须且只能输出一次结果。
+- HISTORY 中仍然有效且没有被取代的条目继续保留。
+- text 是一条完整的中文短句，只表达一个当前状态。
+- text 使用肯定语气。
+- 只依据 HISTORY 和 NEW 的内容，不推测，不补写，不扩展。
+- 合并时提高抽象层级，不罗列过程细节。
+
+输出 JSON，不要 Markdown 代码块，不要解释：
+{"results":[{"new":"N0001","action":"add","history":[],"text":"当前状态"}]}`
+
+function parseJsonObject(raw: string, subject: string): Record<string, unknown> {
+  const start = raw.indexOf('{')
+  const end = raw.lastIndexOf('}')
+  if (start < 0 || end <= start) throw new Error(`${subject} contains no JSON object`)
+  const parsed: unknown = JSON.parse(raw.slice(start, end + 1))
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`${subject} JSON must be an object`)
+  }
+  return parsed as Record<string, unknown>
+}
+
+export function parseSummaryFacts(raw: string): SummaryFact[] {
+  const parsed = parseJsonObject(raw, 'compaction response')
+  if (!Array.isArray(parsed.facts)) throw new Error('compaction response has no facts array')
+  return parsed.facts.map((value, index) => {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+      throw new Error(`compaction fact ${index} must be an object`)
+    }
+    const fact = value as Record<string, unknown>
+    const statement = fact.text
+    const sources = fact.sources
+    if (typeof statement !== 'string' || statement.trim() === '') {
+      throw new Error(`compaction fact ${index} has no text`)
+    }
+    if (!Array.isArray(sources) || sources.length === 0
+      || sources.some(source => typeof source !== 'string' || !/^E\d{4}$/u.test(source))) {
+      throw new Error(`compaction fact ${index} has invalid sources`)
+    }
+    return {
+      statement: statement.trim(),
+      sources: [...new Set(sources as string[])],
+    }
+  })
+}
+
+export function parseMergeResults(raw: string): MergeResult[] {
+  const parsed = parseJsonObject(raw, 'merge response')
+  if (!Array.isArray(parsed.results)) throw new Error('merge response has no results array')
+  const results: MergeResult[] = parsed.results.map((value, index) => {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+      throw new Error(`merge result ${index} must be an object`)
+    }
+    const result = value as Record<string, unknown>
+    if (typeof result.new !== 'string' || !/^N\d{4}$/u.test(result.new)) {
+      throw new Error(`merge result ${index} has invalid new reference`)
+    }
+    if (result.action !== 'add' && result.action !== 'merge' && result.action !== 'replace') {
+      throw new Error(`merge result ${result.new} has invalid action`)
+    }
+    if (!Array.isArray(result.history)
+      || result.history.some(ref => typeof ref !== 'string' || !/^[HN]\d{4}$/u.test(ref))) {
+      throw new Error(`merge result ${result.new} has invalid history references`)
+    }
+    if (typeof result.text !== 'string' || result.text.trim() === '') {
+      throw new Error(`merge result ${result.new} has no text`)
+    }
+    const action = result.action === 'add' && result.history.length > 0
+      ? 'merge'
+      : result.action !== 'add' && result.history.length === 0
+        ? 'add'
+        : result.action
+    return {
+      newRef: result.new,
+      action,
+      history: [...new Set(result.history as string[])],
+      text: result.text.trim(),
+    }
+  })
+  const seen = new Set<string>()
+  for (const result of results) {
+    if (seen.has(result.newRef)) throw new Error(`merge response repeats ${result.newRef}`)
+    seen.add(result.newRef)
+  }
+  return results
+}
+
+export function validateSummarySources(facts: readonly SummaryFact[], segment: SourceSegment): void {
+  const sources = new Set(segment.entries.map((_, index) => `E${String(index + 1).padStart(4, '0')}`))
+  for (const fact of facts) {
+    for (const source of fact.sources) {
+      if (!sources.has(source)) throw new Error(`compaction fact source ${source} is outside segment ${segment.index}`)
+    }
+  }
+}
+
+export function summaryPrompt(segment: SourceSegment): string {
+  return `${SUMMARY_PROMPT}\n\n会话分段开始。\n\n${renderSourceSegment(segment)}`
+}
+
+export function mergePrompt(history: readonly MemoryRow[], facts: readonly (MemoryRow & { readonly ref: string })[]): string {
+  const historyText = history.length === 0
+    ? '(empty)'
+    : history.map((row, index) => [
+      `[H${String(index + 1).padStart(4, '0')}] ${row.statement}`,
+      `来源: ${row.sourceRef || '(none)'}`,
+    ].join('\n')).join('\n\n')
+  const newText = facts.map(row => [
+    `[${row.ref}] ${row.statement}`,
+    `来源: ${row.sourceRef}`,
+  ].join('\n')).join('\n\n')
+  return `${MERGE_PROMPT}\n\nHISTORY:\n${historyText}\n\nNEW:\n${newText}`
+}

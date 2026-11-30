@@ -51,6 +51,12 @@ importers:
       '@deepseek-ai/dsh-client-ui-slots':
         specifier: link:../deepseek-harness/packages/client/ui-slots
         version: link:../deepseek-harness/packages/client/ui-slots
+      '@deepseek-ai/dsh-compaction':
+        specifier: link:../deepseek-harness/packages/compaction/compaction
+        version: link:../deepseek-harness/packages/compaction/compaction
+      '@deepseek-ai/dsh-compaction-basic':
+        specifier: link:../deepseek-harness/packages/compaction/compaction-basic
+        version: link:../deepseek-harness/packages/compaction/compaction-basic
       '@deepseek-ai/dsh-fs':
         specifier: link:../deepseek-harness/packages/fs/fs
         version: link:../deepseek-harness/packages/fs/fs
@@ -87,6 +93,9 @@ importers:
       '@deepseek-ai/dsh-system-prompt':
         specifier: link:../deepseek-harness/packages/core/system-prompt
         version: link:../deepseek-harness/packages/core/system-prompt
+      '@deepseek-ai/dsh-token-meter':
+        specifier: link:../deepseek-harness/packages/llm/token-meter
+        version: link:../deepseek-harness/packages/llm/token-meter
       '@deepseek-ai/dsh-tools':
         specifier: link:../deepseek-harness/packages/core/tools
         version: link:../deepseek-harness/packages/core/tools
@@ -96,6 +105,9 @@ importers:
       '@deepseek-ai/dsh-workspace':
         specifier: link:../deepseek-harness/packages/workspace/workspace
         version: link:../deepseek-harness/packages/workspace/workspace
+      '@deepseek-ai/schemastery':
+        specifier: link:../deepseek-harness/vendor/schemastery
+        version: link:../deepseek-harness/vendor/schemastery
       '@types/node':
         specifier: 22.20.0
         version: 22.20.0
