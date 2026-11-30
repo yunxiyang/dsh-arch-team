@@ -6,6 +6,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-slots'
 import { AgentNetworkPanel } from './agent-network/card.tsx'
 import { SessionStatusAction } from './agent-network/session-status.tsx'
 import { AGENT_NETWORK_STYLE_ID, agentNetworkStyles } from './agent-network/style.ts'
+import { TeamRecoveryAction } from './team-recovery.tsx'
 
 export { AgentNetworkCard } from './agent-network/card.tsx'
 export type { AgentNetworkCardProps, AgentNetworkPanelProps } from './agent-network/card.tsx'
@@ -22,17 +23,28 @@ interface SessionHeaderActionProps {
   sessionId: string
 }
 
+interface InputRightProps {
+  sessionId: string
+}
+
 export const name = 'arch-team-agent-network'
 
 export const inject = ['slots', 'sidebarRightTabs']
 
 interface ClientContext extends Context {
   slots: {
-    inject(name: 'sidebar.right.pane.tab' | 'conversation.session.header.actions', setup: () => () => void): () => void
+    inject(
+      name: 'sidebar.right.pane.tab' | 'conversation.session.header.actions' | 'conversation.input.right',
+      setup: () => () => void,
+    ): () => void
     register(options: { name: 'sidebar.right.pane.tab'; key: string }, component: (props: TabProps) => ReactNode): () => void
     register(
       options: { name: 'conversation.session.header.actions'; id: string; order: number },
       component: (props: SessionHeaderActionProps) => ReactNode,
+    ): () => void
+    register(
+      options: { name: 'conversation.input.right'; id: string; order: number },
+      component: (props: InputRightProps) => ReactNode,
     ): () => void
   }
 }
@@ -78,4 +90,8 @@ export function apply(raw: Context): void {
     { name: 'conversation.session.header.actions', id: 'arch-team-session-status', order: 15 },
     (props: SessionHeaderActionProps) => <SessionStatusAction sessionId={props.sessionId} />,
   )), 'arch-team-agent-network: session header status')
+  ctx.effect(() => ctx.slots.inject('conversation.input.right', () => ctx.slots.register(
+    { name: 'conversation.input.right', id: 'arch-team-recovery', order: 15 },
+    (props: InputRightProps) => <TeamRecoveryAction sessionId={props.sessionId} />,
+  )), 'arch-team-agent-network: input recovery')
 }

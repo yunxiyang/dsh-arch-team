@@ -6,6 +6,7 @@ import type { StateStore } from '../state/store.ts'
 import type { LedgerService } from '../state/ledger.ts'
 
 export const LEDGER_STATE_ROUTE = '/api/dsh-arch-team/state'
+export const TEAM_RESET_ROUTE = '/api/dsh-arch-team/reset'
 
 interface ConnectionHostFace {
   fetch?: {
@@ -104,7 +105,12 @@ async function snapshotOf(
   }
 }
 
-export function watchLedgerState(ctx: Context, store: StateStore, ledger: LedgerService): void {
+export function watchLedgerState(
+  ctx: Context,
+  store: StateStore,
+  ledger: LedgerService,
+  forceReset: (sessionId: string) => Promise<void>,
+): void {
   ctx.inject(['connection'], c => {
     registerPostRoute(c, c.get('connection') as ConnectionHostFace | undefined, LEDGER_STATE_ROUTE, async (request) => {
       let sessionId: unknown
@@ -122,5 +128,22 @@ export function watchLedgerState(ctx: Context, store: StateStore, ledger: Ledger
         return error('dsh-arch-team/state-unavailable', reason instanceof Error ? reason.message : String(reason))
       }
     }, 'dsh-arch-team: ledger state route')
+    registerPostRoute(c, c.get('connection') as ConnectionHostFace | undefined, TEAM_RESET_ROUTE, async (request) => {
+      let sessionId: unknown
+      try {
+        sessionId = recordOf(await request.json())?.sessionId
+      } catch {
+        return error('dsh-arch-team/bad-request', 'body is not JSON')
+      }
+      if (typeof sessionId !== 'string' || sessionId === '') {
+        return error('dsh-arch-team/bad-request', 'missing sessionId')
+      }
+      try {
+        await forceReset(sessionId)
+        return json({ ok: true, value: await snapshotOf(ctx, store, ledger, sessionId) })
+      } catch (reason) {
+        return error('dsh-arch-team/reset-failed', reason instanceof Error ? reason.message : String(reason))
+      }
+    }, 'dsh-arch-team: team reset route')
   })
 }

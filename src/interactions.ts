@@ -313,6 +313,12 @@ export class Interactions {
     }
   }
 
+  clearMemberStopping(rootId: SessionIdType): void {
+    for (const [memberId, owner] of this.stopping) {
+      if (owner === rootId) this.stopping.delete(memberId)
+    }
+  }
+
   isMemberStopping(rootId: SessionIdType, memberId: SessionIdType): boolean {
     return this.stopping.get(memberId) === rootId
   }

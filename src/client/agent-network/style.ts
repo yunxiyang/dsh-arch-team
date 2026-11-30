@@ -1,6 +1,43 @@
 export const AGENT_NETWORK_STYLE_ID = 'dsh-arch-team/agent-network.css'
 
 export const agentNetworkStyles = String.raw`
+.atnet-recovery-button {
+  display: grid;
+  place-items: center;
+  flex: none;
+  order: -1;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+.atnet-recovery-button:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+.atnet-recovery-button:disabled {
+  cursor: default;
+  opacity: .55;
+}
+.atnet-recovery-spin {
+  animation: atnet-session-status-spin 1.2s linear infinite;
+}
+.atnet-recovery-hint {
+  margin: 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.atnet-recovery-error {
+  margin: 0;
+  color: var(--dsw-alias-state-error-primary);
+  font-size: 13px;
+  line-height: 1.55;
+}
 .atnet-session-status {
   display: inline-flex;
   align-items: center;

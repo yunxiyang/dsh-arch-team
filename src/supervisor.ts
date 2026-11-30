@@ -50,6 +50,7 @@ export class Supervisor {
     private readonly teams: TeamService,
     private readonly cancelQuestions: (rootId: SessionId) => void,
     private readonly memberStopping: (rootId: SessionId, memberId: SessionId) => boolean,
+    private readonly clearMemberStopping: (rootId: SessionId) => void,
   ) {}
 
   start(intervalMs = 1000): void {
@@ -77,6 +78,24 @@ export class Supervisor {
     const rootId = state ? SessionId(state.rootSessionId) : sessionId
     await this.markStopped(rootId)
     await this.stopTeam(rootId, true)
+  }
+
+  async forceReset(sessionId: SessionId): Promise<void> {
+    const state = this.store.read(sessionId)
+    if (!state) throw new Error(`Session ${sessionId}: arch-team state is unavailable`)
+    const rootId = SessionId(state.rootSessionId)
+    const root = this.store.read(rootId)
+    if (root?.role !== 'architect') throw new Error(`Session ${rootId}: team root is not architect`)
+    await this.markStopped(rootId)
+    this.cancelQuestions(rootId)
+    this.clearMemberStopping(rootId)
+    await this.stopAllLoops(rootId)
+    await this.ledger.reset(rootId)
+    await this.store.withTeamLock(rootId, tx => tx.update(rootId, current => {
+      if (current?.role !== 'architect') throw new Error(`Team ${rootId}: missing architect state`)
+      return { ...current, revision: current.revision + 1, activeTask: false, waitingUser: false }
+    }))
+    this.reminders.delete(rootId)
   }
 
   async stopTeam(rootId: SessionId, disposeRoot = false): Promise<void> {

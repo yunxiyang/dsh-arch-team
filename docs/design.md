@@ -475,7 +475,23 @@ Supervisor 提醒只说明：
 - 保持原父链；
 - 恢复后注入 Supervisor 提醒。
 
-### 9.3 Preset
+### 9.3 用户强制恢复
+
+团队会话的输入框提供强制恢复入口。它直接调用 Host 侧恢复路径，不经过架构师、Supervisor 或团队工具。
+
+执行顺序：
+
+- 停止当前一代团队工作；
+- 取消运行中的全部团队 Agent；
+- 清空等待中的同步提问；
+- 清除成员停止状态和 Supervisor 提醒计数；
+- 将全部账本 entries 归零；
+- 将 `activeTask` 和 `waitingUser` 设为 `false`；
+- 保留成员目录和 Session 历史。
+
+恢复接口返回恢复后的团队快照。错误直接返回给界面，不自动重试。
+
+### 9.4 Preset
 
 恢复 Session 后，每次 `agent/pre-step` 都对齐 Session 记录的 preset 与当前 composition。
 

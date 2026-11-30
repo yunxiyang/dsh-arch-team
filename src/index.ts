@@ -27,10 +27,11 @@ export async function apply(ctx: Context): Promise<void> {
     team,
     rootId => interactionsRef.current?.cancelQuestions(rootId),
     (rootId, memberId) => interactionsRef.current?.isMemberStopping(rootId, memberId) ?? false,
+    rootId => interactionsRef.current?.clearMemberStopping(rootId),
   )
   const interactions = new Interactions(ctx, store, team, ledger, rootId => supervisor.stopTeam(rootId))
   interactionsRef.current = interactions
-  watchLedgerState(ctx, store, ledger)
+  watchLedgerState(ctx, store, ledger, sessionId => supervisor.forceReset(SessionId(sessionId)))
   supervisor.start()
   const disposers = new Map<Agent, () => void>()
   const selectedPresets = new WeakMap<Agent, string>()
