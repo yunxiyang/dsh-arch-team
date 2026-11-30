@@ -1,11 +1,13 @@
 import type { ReactNode } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-client-ui-commands/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type {} from '@deepseek-ai/dsh-client-ui-slots'
 import { AgentNetworkPanel } from './agent-network/card.tsx'
 import { SessionStatusAction } from './agent-network/session-status.tsx'
 import { AGENT_NETWORK_STYLE_ID, agentNetworkStyles } from './agent-network/style.ts'
+import { registerSubagentCompactCommand } from './subagent-compact.ts'
 import { TeamRecoveryAction } from './team-recovery.tsx'
 
 export { AgentNetworkCard } from './agent-network/card.tsx'
@@ -29,7 +31,7 @@ interface InputRightProps {
 
 export const name = 'arch-team-agent-network'
 
-export const inject = ['slots', 'sidebarRightTabs']
+export const inject = ['commandUi', 'sessions', 'slots', 'sidebarRightTabs']
 
 interface ClientContext extends Context {
   slots: {
@@ -67,6 +69,7 @@ function installStyles(): () => void {
 export function apply(raw: Context): void {
   const ctx = raw as ClientContext
   ctx.effect(installStyles, 'arch-team-agent-network: styles')
+  registerSubagentCompactCommand(ctx)
   ctx.effect(() => ctx.sidebarRightTabs.register({
     id: TAB_ID,
     kind: TAB_KIND,

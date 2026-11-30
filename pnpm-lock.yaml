@@ -30,12 +30,18 @@ importers:
       '@deepseek-ai/dsh-agent-team':
         specifier: link:../deepseek-harness/packages/team/agent-team
         version: link:../deepseek-harness/packages/team/agent-team
+      '@deepseek-ai/dsh-api-session-controller':
+        specifier: link:../deepseek-harness/packages/api/session-controller
+        version: link:../deepseek-harness/packages/api/session-controller
       '@deepseek-ai/dsh-client-locale':
         specifier: link:../deepseek-harness/packages/client/locale
         version: link:../deepseek-harness/packages/client/locale
       '@deepseek-ai/dsh-client-store':
         specifier: link:../deepseek-harness/packages/client/store
         version: link:../deepseek-harness/packages/client/store
+      '@deepseek-ai/dsh-client-ui-commands':
+        specifier: link:../deepseek-harness/packages/client/ui-commands
+        version: link:../deepseek-harness/packages/client/ui-commands
       '@deepseek-ai/dsh-client-ui-conversation':
         specifier: link:../deepseek-harness/packages/client/ui-conversation
         version: link:../deepseek-harness/packages/client/ui-conversation

@@ -4,6 +4,7 @@ import type {} from '@deepseek-ai/dsh-agent-loop'
 import type {} from '@deepseek-ai/dsh-workspace'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { watchLedgerState } from './host/ledger-state.ts'
+import { watchSubagentCompact } from './host/subagent-compact.ts'
 import { LedgerService } from './state/ledger.ts'
 import { StateStore } from './state/store.ts'
 import { TeamService, readyMessage } from './team.ts'
@@ -19,6 +20,7 @@ export async function apply(ctx: Context): Promise<void> {
   const store = await StateStore.open(ctx)
   const team = new TeamService(ctx, store)
   const ledger = new LedgerService(store)
+  watchSubagentCompact(ctx, store)
   const interactionsRef: { current?: Interactions } = {}
   const supervisor = new Supervisor(
     ctx,
