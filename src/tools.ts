@@ -38,11 +38,12 @@ export function installTeamTools(agent: Agent, role: Role, interactions: Interac
       },
     }), defineTool({
       name: 'waiting_user',
-      description: '登记当前 turn 结束时在等待用户输入。下一次架构师 loop 启动时自动清除。需要在团队工作仍未结束时向用户提问、并准备结束当前 turn 时调用。',
+      description: '登记正在等待真实用户输入，并立即结束当前 turn。等待期间指挥官消息可以继续到达，但不会解除等待或启动架构师 turn；只有真实用户输入到达后才恢复。',
       parameters: {},
       output: { schema: accepted, render: (_args, value) => json(value) },
       async execute(_args, exec) {
         await interactions.waitingUser(exec)
+        exec.concludeTurn()
         return { accepted: true }
       },
     }), defineTool({

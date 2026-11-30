@@ -1,5 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import type {} from '@deepseek-ai/dsh-subagent'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { SessionId, type SessionId as SessionIdType } from '@deepseek-ai/dsh-session'
 import { deliveryOwners, specialistRoles } from './state/schema.ts'
@@ -34,6 +36,7 @@ export class TeamError extends Error {
 export class Interactions {
   private readonly questions = new Map<SessionIdType, PromiseWithResolvers<string>>()
   private readonly stopping = new Map<SessionIdType, SessionIdType>()
+  private readonly waiting = new Set<SessionIdType>()
   private disposed = false
 
   constructor(
@@ -47,6 +50,9 @@ export class Interactions {
   async handoff(exec: ToolRunContext, input: { kind: Handoff; content: string }) {
     if (!exec.agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
     const team = await this.teams.contextOf(exec.agent)
+    if (team.role === 'architect' && (this.waiting.has(team.rootId) || team.root.waitingUser === true)) {
+      throw new TeamError('当前正在等待用户回答。请先结束当前 turn，收到真实用户回复后再继续团队交互。', 'ARCH_WAITING_USER')
+    }
     const target = team.role === 'architect' ? this.member(team, 'commander').childId
       : team.role === 'commander' ? team.rootId
       : (() => { throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH') })()
@@ -260,6 +266,9 @@ export class Interactions {
     if (!exec.agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
     const team = await this.teams.contextOf(exec.agent)
     if (team.role !== 'architect') throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
+    if (this.waiting.has(team.rootId) || team.root.waitingUser === true) {
+      throw new TeamError('当前正在等待用户回答，不能结束团队工作。', 'ARCH_WAITING_USER')
+    }
     if (team.root.activeTask !== true) throw new TeamError('当前没有可结束的团队工作。', 'ARCH_WORK_NOT_FOUND')
     this.ledger.assertTeamSettled(team.rootId)
     await this.setActiveTask(team.rootId, false)
@@ -269,13 +278,22 @@ export class Interactions {
     if (!exec.agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
     const team = await this.teams.contextOf(exec.agent)
     if (team.role !== 'architect') throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
-    await this.setWaitingUser(team.rootId, true)
+    this.waiting.add(team.rootId)
+    try {
+      await this.setWaitingUser(team.rootId, true)
+    } catch (error: unknown) {
+      this.waiting.delete(team.rootId)
+      throw error
+    }
   }
 
   async stop(exec: ToolRunContext, reason: string) {
     if (!exec.agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
     const team = await this.teams.contextOf(exec.agent)
     if (team.role !== 'architect') throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
+    if (this.waiting.has(team.rootId) || team.root.waitingUser === true) {
+      throw new TeamError('当前正在等待用户回答，不能停止团队工作。', 'ARCH_WAITING_USER')
+    }
     if (team.root.activeTask !== true) throw new TeamError('当前没有可停止的团队工作。', 'ARCH_WORK_NOT_FOUND')
     await this.setActiveTask(team.rootId, false)
     this.cancelQuestions(team.rootId)
@@ -300,6 +318,7 @@ export class Interactions {
   async clearWaitingUser(agent: Agent): Promise<void> {
     const state = this.store.read(agent.session)
     if (state?.role !== 'architect' || state.waitingUser !== true) return
+    this.waiting.delete(SessionId(state.rootSessionId))
     await this.setWaitingUser(SessionId(state.rootSessionId), false)
   }
 
@@ -347,6 +366,7 @@ export class Interactions {
 
   dispose(): void {
     this.disposed = true
+    this.waiting.clear()
     for (const waiter of this.questions.values()) waiter.reject(new TeamError('Team interactions stopped', 'ARCH_STOPPED'))
     this.questions.clear()
   }
@@ -394,6 +414,26 @@ export class Interactions {
 
   private async sendText(agent: Agent, target: SessionIdType, text: string, signal: AbortSignal): Promise<void> {
     if (this.disposed) throw new TeamError('Team interactions stopped', 'ARCH_STOPPED')
+    const targetState = this.store.read(target)
+    if (targetState?.role === 'architect' && targetState.waitingUser === true) {
+      const targetAgent = this.ctx.agents.get(target)
+      if (targetAgent === undefined) {
+        throw new TeamError(`Session ${target}: architect is unavailable while waiting for the user`, 'ARCH_AGENT_UNAVAILABLE')
+      }
+      const senderRole = this.store.read(agent.session)?.role ?? agent.id
+      targetAgent.send(createUserMessage({
+        content: [
+          { type: 'text', text: `Agent ${senderRole} sent a message: ` },
+          { type: 'text', text },
+        ],
+        source: {
+          kind: 'agent-message',
+          form: 'relay',
+          senderSessionId: agent.id,
+        },
+      }), 'next-step', false)
+      return
+    }
     await this.ctx.subagents.sendMessage(agent, target, [{ type: 'text', text }], { signal })
   }
 

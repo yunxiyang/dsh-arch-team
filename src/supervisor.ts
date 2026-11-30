@@ -8,6 +8,7 @@ import type { ArchitectSnapshot, TeamService } from './team.ts'
 import { specialistRoles } from './state/schema.ts'
 import type { LedgerChannel, LedgerEntry, LedgerNode } from './state/schema.ts'
 import type { StateStore } from './state/store.ts'
+import { architectWakeAllowed } from './waiting-user.ts'
 
 type WakeRole = Exclude<LedgerNode, 'user'>
 
@@ -323,7 +324,7 @@ export class Supervisor {
   }
 
   private async inspectArchitectIdle(rootId: SessionId, state: ArchitectSnapshot): Promise<void> {
-    if (state.activeTask !== true || state.waitingUser === true) return
+    if (!architectWakeAllowed(state)) return
     if (this.ledger.entries(rootId).some(entry => entry.balance !== 0)) return
     let root = this.ctx.agents.get(rootId)
     if (root?.status === 'running') return
@@ -396,6 +397,7 @@ export class Supervisor {
     if (reminder?.revision === revision && reminder.exhausted.has(role)) return
     const text = this.notice(current)
     if (role === 'architect') {
+      if (!architectWakeAllowed(state)) return
       if (root.status !== 'idle') return
       if (root.inbox.nextTurn.length > 0 || root.inbox.nextStep.length > 0) return
       root.followup(createUserMessage({

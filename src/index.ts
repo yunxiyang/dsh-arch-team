@@ -12,6 +12,7 @@ import { installRole, roleForPreset } from './roles.ts'
 import { Interactions } from './interactions.ts'
 import { installTeamTools } from './tools.ts'
 import { Supervisor } from './supervisor.ts'
+import { partitionWaitingInput } from './waiting-user.ts'
 
 export const name = 'arch-team'
 export const inject = ['agents', 'agentPresets', 'agentTeams', 'sessionPersistence', 'sessionProjections', 'sessionQuery', 'sessions', 'storageDomain', 'subagents', 'systemPrompt', 'tools', 'workspaceRegistry']
@@ -133,17 +134,30 @@ export async function apply(ctx: Context): Promise<void> {
     if (firstTurn && composed !== null && composed !== undefined && composed !== declaredPreset(agent)) {
       throw new Error(`Session ${agent.id}: declared preset ${String(declaredPreset(agent))} is not composed (${composed})`)
     }
-    const hasUserInput = messages.some(message => message.content.some(block => block.type === 'text'
-      && !block.text.startsWith('<system-reminder>')))
-    if (role === 'architect' && hasUserInput) {
+    const stored = role === 'architect' ? store.read(agent.session) : null
+    const waiting = stored?.role === 'architect' && stored.waitingUser === true
+    const partition = partitionWaitingInput(messages)
+    let deferred: readonly (typeof messages)[number][] = []
+    if (role === 'architect' && step === 1 && waiting) {
+      if (partition.user.length === 0) {
+        for (const message of messages) agent.inject(message)
+        return { kind: 'reject' }
+      }
+      await interactions.clearWaitingUser(agent)
+      for (const message of partition.deferred) agent.steer(message)
+      deferred = partition.deferred
+    }
+    const userInputs = partition.user.filter(message =>
+      message.content.some(block => block.type === 'text' && block.text.trim().length > 0))
+    if (role === 'architect' && userInputs.length > 0) {
       await team.installArchitect(agent, signal)
       await team.ensureTeam(agent, signal)
-      const userInputs = messages.filter(message => message.source.kind === 'user'
-        && message.content.some(block => block.type === 'text' && block.text.trim().length > 0))
       await interactions.recordUserInput(agent, userInputs.length)
     }
-    if (role === 'architect' && step === 1) await interactions.clearWaitingUser(agent)
-    return next()
+    const decision = await next()
+    if (decision.kind !== 'enter' || deferred.length === 0) return decision
+    const held = new Set(deferred)
+    return { ...decision, messages: decision.messages.filter(message => !held.has(message)) }
   })
   ctx.on('agent/turn-stopping', async ({ agent, turn }) => {
     if (roleForPreset(declaredPreset(agent)) !== 'architect') return
