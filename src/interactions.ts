@@ -14,17 +14,17 @@ type Team = Awaited<ReturnType<TeamService['contextOf']>>
 type Handoff = 'work' | 'supplement' | 'ask' | 'reply' | 'report' | 'blocked'
 
 const deliveryNames: Readonly<Record<DeliveryKind, string>> = {
-  document: '文档',
+  document: '文档工作',
   code: '代码与单元测试',
   review: '功能测试与审查',
   operations: '环境操作',
 }
 
 const memberBoundaries: Readonly<Record<SpecialistRole, string>> = {
-  explorer: '你的最终产物是文档。任务实际要求可执行代码、功能测试或独立审查结论时，停在这里，使用 report_close(kind=failure) 退回，并在 content 说明这属于执行者或审查官的交付。',
-  executor: '你的最终产物是可执行代码与单元测试。任务实际要求文档、功能测试、端到端测试、验收测试或独立审查结论时，停在这里，使用 report_close(kind=failure) 退回，并在 content 说明这属于探索者或审查官的交付。',
-  reviewer: '你的最终产物是功能测试与审查结论。任务要求修改可执行代码或撰写文档时，停在这里，使用 report_close(kind=failure) 退回，并在 content 说明这属于执行者或探索者的交付。',
-  operator: '你的最终产物是运行环境状态和实际操作结果。任务实际要求修改仓库源码、仓库配置、部署脚本、项目文档、测试或独立审查结论时，停在这里，使用 report_close(kind=failure) 退回，并在 content 说明这属于执行者、探索者或审查官的交付。',
+  explorer: '你的工作对象是文档。你与指挥官运行在不同执行环境，指挥官无法读取你写出的文件；必须把事实、结论和修改结果放进 report_msg 或 report_close 的 content，文件路径只能作为附注。任务实际要求可执行代码、功能测试或独立审查结论时，使用 report_close(kind=failure) 退回并说明承接角色。',
+  executor: '你的工作对象是可执行代码与单元测试。你与指挥官运行在不同执行环境，指挥官无法读取你修改的文件或命令输出；必须把修改结果、验证结论和证据放进 report_msg 或 report_close 的 content，文件路径只能作为附注。任务实际要求文档工作、功能测试、端到端测试、验收测试或独立审查结论时，使用 report_close(kind=failure) 退回并说明承接角色。',
+  reviewer: '你的工作对象是功能测试与审查结论。你与指挥官运行在不同执行环境，指挥官无法读取你编写的测试或运行输出；必须把审查结论、测试结果和证据放进 report_msg 或 report_close 的 content。任务要求修改可执行代码或执行文档工作时，使用 report_close(kind=failure) 退回并说明承接角色。',
+  operator: '你的工作对象是运行环境和实际操作现场。你与指挥官运行在不同执行环境，指挥官无法读取机器文件、日志或命令输出；必须把命令、关键输出、环境状态和验证结果放进 report_msg 或 report_close 的 content。任务要求修改仓库源码、仓库配置、部署脚本、执行文档工作、测试或独立审查结论时，使用 report_close(kind=failure) 退回并说明承接角色。',
 }
 
 const isSpecialist = (role: string): role is SpecialistRole => (specialistRoles as readonly string[]).includes(role)
@@ -128,6 +128,7 @@ export class Interactions {
       '',
       '执行前核对交付边界：',
       memberBoundaries[input.target],
+      '团队交付只通过消息正文传递。文件、代码、测试、日志和机器现场都是工作对象；文件路径不能替代你发回的信息。',
       '本任务混合了多种交付时，整包退回，请指挥官拆成多次分派。',
       '',
       '需要指挥官决定时使用 ask_commander。',

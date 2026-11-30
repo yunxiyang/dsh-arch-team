@@ -17,8 +17,8 @@ export function installTeamTools(agent: Agent, role: Role, interactions: Interac
     tools.push(defineTool({
       name: 'team_handoff',
       description: role === 'architect'
-        ? '向指挥官发起工作、补充、提问或回复。content 是指挥官实际收到的内容，需要提交正文时把完整正文放在 content。work 只在没有开放 work 时发起；supplement 只在当前 work 开放时追加要求；ask 发起问题；reply 回答开放问题，当前没有开放 question 时用于回应并结清当前 work。'
-        : '向架构师提问、回复、交付或说明阻塞。content 是架构师实际收到的内容，交付正文放在 content。ask 发起问题，reply 回答开放问题，report 或 blocked 终结当前工作。',
+        ? '向指挥官发起工作、补充、提问或回复。你与指挥官运行在不同执行环境，content 是跨 Agent 交付的唯一载体；需要提交正文时把完整信息放在 content，文件路径不能替代正文。work 只在没有开放 work 时发起；supplement 只在当前 work 开放时追加要求；ask 发起问题；reply 回答开放问题，当前没有开放 question 时用于回应并结清当前 work。'
+        : '向架构师提问、回复、交付或说明阻塞。你与架构师运行在不同执行环境，content 是跨 Agent 交付的唯一载体，架构师无法读取成员文件或运行现场。交付正文放进 content；ask 发起问题，reply 回答开放问题，report 或 blocked 终结当前工作。',
       parameters: { kind: { ...text, enum: role === 'architect' ? architectHandoffKinds : commanderHandoffKinds, required: true },
         content: { ...text, required: true } },
       output: { schema: accepted, render: (_args, value) => json(value) },
@@ -60,7 +60,7 @@ export function installTeamTools(agent: Agent, role: Role, interactions: Interac
   if (role === 'commander') {
     tools.push(defineTool({
       name: 'delegate',
-      description: '把一片工作分派给一个专业成员。document 交给 explorer，code 交给 executor，review 交给 reviewer，operations 交给 operator；混合交付拆成多次分派。work 写清目标、范围、依据和约束。目标成员没有开放 task、没有等待中的 question 时才分派；本次分派期间成员可多次发送独立的 report_msg，最后由一次 report_close 收口。',
+      description: '把一片工作分派给一个专业成员。document 表示文档工作并交给 explorer，code 交给 executor，review 交给 reviewer，operations 交给 operator；混合交付拆成多次分派。work 写清目标、范围、依据和约束。成员可以读写或操作自己环境里的文件，但成员结果必须通过 report_msg / report_close 的消息正文交回；文件路径不能替代信息。目标成员没有开放 task、没有等待中的 question 时才分派。',
       parameters: { target: { ...text, enum: specialistRoles, required: true },
         delivery: { ...text, enum: deliveryKinds, required: true }, work: { ...text, required: true } },
       output: { schema: { type: 'object', additionalProperties: false, properties: { accepted: { type: 'boolean' }, target: text } },
@@ -92,20 +92,20 @@ export function installTeamTools(agent: Agent, role: Role, interactions: Interac
   if (role !== 'architect' && role !== 'commander') {
     tools.push(defineTool({
       name: 'ask_commander',
-      description: '工作中途遇到需要指挥官决定的问题时发起同步提问，工具等待 member_reply 后返回，原工作继续。进度和中间材料使用 report_msg。',
+      description: '工作中途遇到需要指挥官决定的问题时发起同步提问，问题正文放在 content，工具等待 member_reply 后返回，原工作继续。进度和中间信息使用 report_msg 的 content 发送。',
       parameters: { question: { ...text, required: true } },
       output: { schema: { type: 'object', additionalProperties: false, properties: { accepted: { type: 'boolean' }, content: text } },
         render: (_args, value) => json(value) },
       execute: ({ question }, exec) => interactions.askCommander(exec, { question }),
     }), defineTool({
       name: 'report_msg',
-      description: '向指挥官发送一条独立的部分回报。每次调用发送一条消息，发送后继续当前工作；需要结束本次工作时使用 report_close。',
+      description: '向指挥官发送一条独立的部分信息。你与指挥官运行在不同执行环境，content 是指挥官唯一能收到的信息；发送后继续当前工作，需要结束本次工作时使用 report_close。',
       parameters: { content: { ...text, required: true } },
       output: { schema: accepted, render: (_args, value) => json(value) },
       execute: (args, exec) => interactions.reportMessage(exec, args),
     }), defineTool({
       name: 'report_close',
-      description: '结束本次成员工作并交回最终结论。每次分派只调用一次；result 表示完成，failure 表示无法完成。收到与角色职责不符的任务、混合交付或无法继续的任务时，用 failure 退回，并在 content 说明原因和正确的承接角色。最终结论或收口信息放在 content，前面发送过的 report_msg 不要求在 content 重发。',
+      description: '结束本次成员工作并交回最终信息。每次分派只调用一次；result 表示完成，failure 表示无法完成。你与指挥官运行在不同执行环境，最终结论、修改结果、证据和收口信息必须放在 content；文件路径不能替代正文。收到与角色职责不符的任务、混合交付或无法继续的任务时，用 failure 退回并说明原因和正确的承接角色。',
       parameters: { kind: { ...text, enum: ['result', 'failure'], required: true }, content: { ...text, required: true } },
       output: { schema: accepted, render: (_args, value) => json(value) },
       execute: (args, exec) => interactions.reportClose(exec, args),
