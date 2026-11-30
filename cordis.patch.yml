@@ -25,7 +25,7 @@
                 name: 'dsh-arch-team/architect-compaction'
                 config:
                   dedupWindow: 3
-                  retainTokens: 131072
+                  retainTokens: 0
                   maxTokens: 16384
               - id: command-compact
                 name: '@deepseek-ai/dsh-command-compact'

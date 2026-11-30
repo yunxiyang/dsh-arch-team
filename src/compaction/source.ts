@@ -278,6 +278,11 @@ export function segmentSource(entries: readonly SourceEntry[]): { segments: Sour
   return { segments, tail }
 }
 
+export function selectAutomaticCompactionEnd(segments: readonly SourceSegment[]): SessionSeq | null {
+  if (segments.length < 2) return null
+  return segments[segments.length - 2]!.endSeq
+}
+
 export function renderSourceSegment(segment: SourceSegment): string {
   return segment.entries.map((entry, index) => {
     const ref = `E${String(index + 1).padStart(4, '0')}`

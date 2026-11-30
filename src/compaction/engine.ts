@@ -50,6 +50,7 @@ import {
   estimateCompactionTokens,
   extractArchitectSource,
   segmentSource,
+  selectAutomaticCompactionEnd,
   sourceMap,
   type SourceEntry,
   type SourceSegment,
@@ -290,10 +291,14 @@ function selectionStillStable(session: Session, selection: SurfaceSelection): vo
   }
 }
 
-function checkpointMessage(compactionId: CompactionId, memoryText: string): ReturnType<typeof createUserMessage> {
+function checkpointMessage(
+  compactionId: CompactionId,
+  memoryText: string,
+  sourceCommandId?: Parameters<BasicCompactionEngine['compactNow']>[2],
+): ReturnType<typeof createUserMessage> {
   return createUserMessage({
     content: [{ type: 'text', text: `${CHECKPOINT_PREAMBLE}\n\n${CHECKPOINT_OPEN}\n${memoryText}${CHECKPOINT_CLOSE}` }],
-    source: compactCheckpointSource(compactionId),
+    source: compactCheckpointSource(compactionId, sourceCommandId),
   })
 }
 
@@ -403,7 +408,25 @@ export class ArchitectCompactionEngine extends BasicCompactionEngine {
     trigger: CompactionTrigger,
     signal: AbortSignal,
   ): Promise<CompactionResult | null> {
-    return super.compactIfNeeded(agent, trigger, signal)
+    if (trigger === 'context-overflow') return super.compactIfNeeded(agent, trigger, signal)
+
+    const session = agent.session
+    const store = this.store(session.id)
+    let checkpoints = checkpointsOnSurface(session)
+    this.recoverPending(session, store, checkpoints[0] ?? null)
+    checkpoints = checkpointsOnSurface(session)
+    const state = store.sessionState()
+    const active = store.activeSnapshot()
+    this.assertCheckpointConsistency(state, active, checkpoints)
+
+    const sourceStart = state.sourceThroughSeq === null ? 0 : state.sourceThroughSeq + 1
+    const sourceEntries = extractArchitectSource(session, estimateCompactionTokens, {
+      ...sourceStart === 0 ? {} : { afterSeq: sourceStart - 1 },
+      throughSeq: SessionSeq(Number(session.seq) - 1),
+    })
+    const end = selectAutomaticCompactionEnd(segmentSource(sourceEntries).segments)
+    if (end === null) return null
+    return this.runCompaction(agent, expectedStart(session), end, signal, 'current-turn')
   }
 
   override async compactRegion(
@@ -794,7 +817,7 @@ export class ArchitectCompactionEngine extends BasicCompactionEngine {
       )
       signal?.throwIfAborted()
       selectionStillStable(session, actualSelection)
-      const replacement = checkpointMessage(compactionId, prepared.text)
+      const replacement = checkpointMessage(compactionId, prepared.text, sourceCommandId)
       const measurement = this.ctx.tokenMeter.measure(session)
       if (measurement.nodes.length !== session.surface.nodes.length
         || measurement.nodes.some((node, index) => node.seq !== session.surface.nodes[index])) {

@@ -16,6 +16,7 @@ import {
 import {
   extractArchitectSource,
   segmentSource,
+  selectAutomaticCompactionEnd,
   type SourceEntry,
 } from '../src/compaction/source.ts'
 import { ArchitectMemoryStore } from '../src/compaction/store.ts'
@@ -158,6 +159,23 @@ describe('architect source segmentation', () => {
       [1, 1],
     ])
     expect(tail).toEqual([])
+  })
+
+  it('compacts through the second-to-last complete segment only', () => {
+    const one = segmentSource([source(1, 1, 50 * 1024)])
+    const two = segmentSource([
+      source(1, 1, 50 * 1024),
+      source(2, 2, 50 * 1024),
+    ])
+    const three = segmentSource([
+      source(1, 1, 50 * 1024),
+      source(2, 2, 50 * 1024),
+      source(3, 3, 50 * 1024),
+    ])
+
+    expect(selectAutomaticCompactionEnd(one.segments)).toBeNull()
+    expect(selectAutomaticCompactionEnd(two.segments)).toBe(two.segments[0]!.endSeq)
+    expect(selectAutomaticCompactionEnd(three.segments)).toBe(three.segments[1]!.endSeq)
   })
 })
 

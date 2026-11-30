@@ -77,13 +77,16 @@ const MERGE_PROMPT = `你是架构师记忆合并器。输入包含：
 规则：
 - 每条 NEW 必须且只能输出一次结果。
 - HISTORY 中仍然有效且没有被取代的条目继续保留。
+- history 必须始终是字符串数组。
+- history 中的字符串只能引用 HISTORY 的 H 编号，或本批在它之前已经处理过的 NEW 的 N 编号。
+- 没有历史引用时输出空数组。
 - text 是一条完整的中文短句，只表达一个当前状态。
 - text 使用肯定语气。
 - 只依据 HISTORY 和 NEW 的内容，不推测，不补写，不扩展。
 - 合并时提高抽象层级，不罗列过程细节。
 
 输出 JSON，不要 Markdown 代码块，不要解释：
-{"results":[{"new":"N0001","action":"add","history":[],"text":"当前状态"}]}`
+{"results":[{"new":"N0001","action":"add","history":[],"text":"当前状态"},{"new":"N0002","action":"replace","history":["H0001"],"text":"新的当前状态"}]}`
 
 function parseJsonObject(raw: string, subject: string): Record<string, unknown> {
   const start = raw.indexOf('{')
