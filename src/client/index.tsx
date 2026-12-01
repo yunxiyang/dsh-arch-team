@@ -128,6 +128,7 @@ const terminalDisplayDefinition: ConversationNodeDefinition<TerminalDisplayState
     anchorSeq: context.state.seq,
     location: context.start?.location ?? { kind: 'unresolved' },
     visibility: 'visible',
+    groupTree: 'turn',
     data: {
       turn: context.state.turn,
       step: context.state.step,
