@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { architectWakeAllowed, partitionWaitingInput } from '../src/waiting-user.ts'
+import {
+  architectWakeAllowed,
+  filterIgnoredSettlements,
+  hasBusinessInput,
+  partitionWaitingInput,
+} from '../src/waiting-user.ts'
 
-function message(kind: string) {
-  return { source: { kind } }
+function message(kind: string, senderSessionId?: string) {
+  return { source: { kind, ...senderSessionId === undefined ? {} : { senderSessionId } } }
 }
 
 describe('waiting-user input partition', () => {
@@ -23,6 +28,7 @@ describe('waiting-user input partition', () => {
 
     expect(result.user).toEqual([user])
     expect(result.deferred).toEqual([supervisor, agent, settlement])
+    expect(result.ignored).toEqual([])
     expect(result.immediate).toEqual([runtime])
   })
 
@@ -32,6 +38,26 @@ describe('waiting-user input partition', () => {
 
     expect(result.user).toEqual([])
     expect(result.deferred).toEqual([agent])
+    expect(result.ignored).toEqual([])
     expect(result.immediate).toEqual([])
+  })
+
+  it('ignores only fixed-team settlement senders', () => {
+    const fixed = message('subagent-settled', 'fixed-member')
+    const other = message('subagent-settled', 'other-child')
+    const result = partitionWaitingInput([fixed, other], new Set(['fixed-member']))
+
+    expect(result.ignored).toEqual([fixed])
+    expect(result.deferred).toEqual([other])
+  })
+
+  it('treats runtime snapshots without business input as an empty step', () => {
+    const settlement = message('subagent-settled', 'fixed-member')
+    const runtime = message('runtime-context')
+    const filtered = filterIgnoredSettlements([settlement, runtime], [settlement])
+
+    expect(filtered).toEqual([runtime])
+    expect(hasBusinessInput(filtered)).toBe(false)
+    expect(hasBusinessInput([message('agent-message')])).toBe(true)
   })
 })

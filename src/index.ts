@@ -12,7 +12,7 @@ import { installRole, roleForPreset } from './roles.ts'
 import { Interactions } from './interactions.ts'
 import { installTeamTools } from './tools.ts'
 import { Supervisor } from './supervisor.ts'
-import { partitionWaitingInput } from './waiting-user.ts'
+import { filterIgnoredSettlements, hasBusinessInput, partitionWaitingInput } from './waiting-user.ts'
 
 export const name = 'arch-team'
 export const inject = ['agents', 'agentPresets', 'agentTeams', 'llm', 'sessionPersistence', 'sessionProjections', 'sessionQuery', 'sessions', 'storageDomain', 'subagents', 'systemPrompt', 'tools', 'workspaceRegistry']
@@ -135,13 +135,35 @@ export async function apply(ctx: Context): Promise<void> {
     if (firstTurn && composed !== null && composed !== undefined && composed !== declaredPreset(agent)) {
       throw new Error(`Session ${agent.id}: declared preset ${String(declaredPreset(agent))} is not composed (${composed})`)
     }
-    const stored = role === 'architect' ? store.read(agent.session) : null
-    const waiting = stored?.role === 'architect' && stored.waitingUser === true
-    const partition = partitionWaitingInput(messages)
+    const actorState = role === undefined ? null : store.read(agent.session)
+    const rootState = actorState?.role === 'architect'
+      ? actorState
+      : actorState === null ? null : store.read(SessionId(actorState.rootSessionId))
+    const ignoredSettlementSenders = new Set<string>()
+    if (role === 'architect') {
+      const commander = rootState?.role === 'architect' ? rootState.team.members.commander : undefined
+      if (commander) ignoredSettlementSenders.add(commander.childId)
+    } else if (role === 'commander' && rootState?.role === 'architect') {
+      for (const memberRole of ['explorer', 'executor', 'reviewer', 'operator'] as const) {
+        const member = rootState.team.members[memberRole]
+        if (member) ignoredSettlementSenders.add(member.childId)
+      }
+    }
+    const stored = rootState?.role === 'architect' ? rootState : null
+    const waiting = role === 'architect' && stored?.waitingUser === true
+    const partition = partitionWaitingInput(messages, ignoredSettlementSenders)
+    for (const message of partition.ignored) {
+      if (message.source.kind !== 'subagent-settled') continue
+      ctx.logger.info(
+        `arch-team ignored fixed subagent settlement: session=${agent.id} `
+        + `sender=${message.source.senderSessionId ?? 'unknown'} `
+        + `stopReason=${message.source.stopReason ?? 'unknown'} summary=${message.source.summary}`,
+      )
+    }
     let deferred: readonly (typeof messages)[number][] = []
     if (role === 'architect' && step === 1 && waiting) {
       if (partition.user.length === 0) {
-        for (const message of messages) agent.inject(message)
+        for (const message of [...partition.deferred, ...partition.immediate]) agent.inject(message)
         return { kind: 'reject' }
       }
       await interactions.clearWaitingUser(agent)
@@ -156,9 +178,13 @@ export async function apply(ctx: Context): Promise<void> {
       await interactions.recordUserInput(agent, userInputs.length)
     }
     const decision = await next()
-    if (decision.kind !== 'enter' || deferred.length === 0) return decision
-    const held = new Set(deferred)
-    return { ...decision, messages: decision.messages.filter(message => !held.has(message)) }
+    if (decision.kind !== 'enter') return decision
+    const withoutDeferred = filterIgnoredSettlements(decision.messages, deferred)
+    const filtered = filterIgnoredSettlements(withoutDeferred, partition.ignored)
+    if (partition.ignored.length > 0 && !hasBusinessInput(filtered)) {
+      return { ...decision, messages: [] }
+    }
+    return filtered.length === decision.messages.length ? decision : { ...decision, messages: filtered }
   })
   ctx.on('agent/turn-stopping', async ({ agent, turn, signal }) => {
     if (roleForPreset(declaredPreset(agent)) !== 'architect') return
