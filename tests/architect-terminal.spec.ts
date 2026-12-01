@@ -61,6 +61,16 @@ describe('architect terminal contract', () => {
       'reply_commander',
       'unknown',
     ])
+
+    const waitingOnCommander = terminalOptions({
+      teamReady: true,
+      activeTask: true,
+      openWork: true,
+      openQuestion: false,
+      openTeamInteraction: true,
+      teamSettled: false,
+    }).map(option => option.kind)
+    expect(waitingOnCommander).toContain('wait_team')
   })
 
   it('accepts existing display without asking the model to repeat it', () => {

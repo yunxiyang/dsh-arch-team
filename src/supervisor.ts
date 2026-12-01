@@ -241,7 +241,7 @@ export class Supervisor {
         return
       }
     }
-    root.followup(createUserMessage({
+    root.steer(createUserMessage({
       content: [{ type: 'text', text }],
       source: {
         kind: 'arch-team-supervisor',
@@ -361,7 +361,7 @@ export class Supervisor {
       if (!architectWakeAllowed(state)) return
       if (root.status !== 'idle') return
       if (root.inbox.nextTurn.length > 0 || root.inbox.nextStep.length > 0) return
-      root.followup(createUserMessage({
+      root.steer(createUserMessage({
         content: [{ type: 'text', text }],
         source: {
           kind: 'arch-team-supervisor',

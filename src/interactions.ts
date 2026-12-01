@@ -489,7 +489,7 @@ export class Interactions {
       teamReady: team.root.team.state === 'ready',
       activeTask: team.root.activeTask === true,
       openWork: this.ledger.balance(team.rootId, 'architect', 'commander', 'work') !== 0,
-      openQuestion: this.ledger.balance(team.rootId, 'commander', 'architect', 'question') > 0,
+      openQuestion: this.ledger.hasCredit(team.rootId, 'architect', 'commander', 'question'),
       openTeamInteraction: teamEntries.some(entry => entry.balance !== 0),
       teamSettled: teamEntries.every(entry => entry.balance === 0),
     }
@@ -564,7 +564,7 @@ export class Interactions {
     if (team.root.waitingUser === true && action.kind !== 'waiting_user' && action.kind !== 'reply_user') {
       throw new TeamError('当前正在等待用户回答。请先结束当前 turn，收到真实用户回复后再继续团队交互。', 'ARCH_WAITING_USER')
     }
-    const commanderQuestion = this.ledger.balance(team.rootId, 'commander', 'architect', 'question') > 0
+    const commanderQuestion = this.ledger.hasCredit(team.rootId, 'architect', 'commander', 'question')
     if (commanderQuestion
       && action.kind !== 'reply_commander'
       && action.kind !== 'reply_user'
@@ -708,7 +708,7 @@ export class Interactions {
         }
         return 'question'
       }
-      if (this.ledger.balance(rootId, to, from, 'question') > 0) return 'question'
+      if (this.ledger.balance(rootId, from, to, 'question') > 0) return 'question'
       throw new TeamError('当前没有需要回复的指挥官问题。', 'ARCH_LEDGER_NO_DEBT')
     }
     throw new TeamError(`${role} cannot account ${kind}`, 'ARCH_ROLE_MISMATCH')

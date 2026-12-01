@@ -31,7 +31,10 @@ export class LedgerService {
     this.assertRoute(from, to)
     return this.store.withTeamLock(rootId, async tx => {
       const current = tx.readLedger(rootId)
-      if (current) this.assertBalanced(current)
+      if (current) {
+        this.assertBalanced(current)
+        this.assertSingleOpen(current)
+      }
       const entries = this.change(current?.entries ?? [], from, to, channel)
       const next: Ledger = {
         schemaVersion: 1,
@@ -40,6 +43,7 @@ export class LedgerService {
         entries,
       }
       this.assertBalanced(next)
+      this.assertSingleOpen(next)
       await tx.updateLedger(rootId, () => next)
       return next
     })
