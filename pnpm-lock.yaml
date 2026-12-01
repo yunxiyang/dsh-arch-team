@@ -39,6 +39,9 @@ importers:
       '@deepseek-ai/dsh-client-store':
         specifier: link:../deepseek-harness/packages/client/store
         version: link:../deepseek-harness/packages/client/store
+      '@deepseek-ai/dsh-client-ui-chat':
+        specifier: link:../deepseek-harness/packages/client/ui-chat
+        version: link:../deepseek-harness/packages/client/ui-chat
       '@deepseek-ai/dsh-client-ui-commands':
         specifier: link:../deepseek-harness/packages/client/ui-commands
         version: link:../deepseek-harness/packages/client/ui-commands

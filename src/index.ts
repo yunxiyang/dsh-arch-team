@@ -15,7 +15,7 @@ import { Supervisor } from './supervisor.ts'
 import { partitionWaitingInput } from './waiting-user.ts'
 
 export const name = 'arch-team'
-export const inject = ['agents', 'agentPresets', 'agentTeams', 'sessionPersistence', 'sessionProjections', 'sessionQuery', 'sessions', 'storageDomain', 'subagents', 'systemPrompt', 'tools', 'workspaceRegistry']
+export const inject = ['agents', 'agentPresets', 'agentTeams', 'llm', 'sessionPersistence', 'sessionProjections', 'sessionQuery', 'sessions', 'storageDomain', 'subagents', 'systemPrompt', 'tools', 'workspaceRegistry']
 
 export async function apply(ctx: Context): Promise<void> {
   const store = await StateStore.open(ctx)
@@ -74,7 +74,8 @@ export async function apply(ctx: Context): Promise<void> {
   }
 
   function assertConfigured(agent: Agent, role: NonNullable<ReturnType<typeof roleForPreset>>): void {
-    if (!disposers.has(agent) || agent.ctx.tools.get('team_status', agent) === undefined) {
+    const required = role === 'architect' ? 'reply_user' : 'team_status'
+    if (!disposers.has(agent) || agent.ctx.tools.get(required, agent) === undefined) {
       throw new Error(`Session ${agent.id}: ${role} role tools are not installed in its Agent scope`)
     }
   }
@@ -159,8 +160,9 @@ export async function apply(ctx: Context): Promise<void> {
     const held = new Set(deferred)
     return { ...decision, messages: decision.messages.filter(message => !held.has(message)) }
   })
-  ctx.on('agent/turn-stopping', async ({ agent, turn }) => {
+  ctx.on('agent/turn-stopping', async ({ agent, turn, signal }) => {
     if (roleForPreset(declaredPreset(agent)) !== 'architect') return
+    await interactions.reconcileTerminal(agent, turn, signal)
     await interactions.recordUserReply(agent, turn)
   })
   ctx.effect(() => async () => {

@@ -1,6 +1,14 @@
 export const AGENT_NETWORK_STYLE_ID = 'dsh-arch-team/agent-network.css'
 
 export const agentNetworkStyles = String.raw`
+.atnet-assistant-display {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  margin: 12px 0;
+  color: var(--dsw-alias-label-primary);
+  overflow-wrap: anywhere;
+}
 .atnet-recovery-button {
   display: grid;
   place-items: center;

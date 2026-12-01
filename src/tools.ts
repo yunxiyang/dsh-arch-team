@@ -4,56 +4,101 @@ import { HarnessError } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-shell'
 import type { Interactions } from './interactions.ts'
 import type { Role } from './roles.ts'
-import { architectHandoffKinds, commanderHandoffKinds, deliveryKinds, specialistRoles } from './state/schema.ts'
+import { commanderHandoffKinds, deliveryKinds, specialistRoles } from './state/schema.ts'
 
 const text = { type: 'string' } as const
 const json = (value: unknown) => [{ type: 'text' as const, text: JSON.stringify(value) }]
 const accepted = { type: 'object', additionalProperties: false, properties: { accepted: { type: 'boolean' } } } as const
+const terminalOutput = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    accepted: { type: 'boolean' },
+    display: { type: 'string' },
+  },
+} as const
+const terminalRender = (_args: unknown, value: { display: string }) => [
+  { type: 'text' as const, text: value.display || '已结束当前 turn。' },
+]
 
 export function installTeamTools(agent: Agent, role: Role, interactions: Interactions): () => void {
   const tools: ToolDefinition[] = []
 
-  if (role === 'architect' || role === 'commander') {
+  if (role === 'commander') {
     tools.push(defineTool({
       name: 'team_handoff',
-      description: role === 'architect'
-        ? '向指挥官发起工作、补充、提问或回复。你与指挥官运行在不同执行环境，content 是跨 Agent 交付的唯一载体；需要提交正文时把完整信息放在 content，文件路径不能替代正文。work 只在没有开放 work 时发起；supplement 只在当前 work 开放时追加要求；ask 发起问题；reply 回答开放问题，当前没有开放 question 时用于回应并结清当前 work。'
-        : '向架构师提问、回复、交付或说明阻塞。你与架构师运行在不同执行环境，content 是跨 Agent 交付的唯一载体，架构师无法读取成员文件或运行现场。交付正文放进 content；ask 发起问题，reply 回答开放问题，report 或 blocked 终结当前工作。',
-      parameters: { kind: { ...text, enum: role === 'architect' ? architectHandoffKinds : commanderHandoffKinds, required: true },
+      description: '向架构师提问、回复、交付或说明阻塞。你与架构师运行在不同执行环境，content 是跨 Agent 交付的唯一载体，架构师无法读取成员文件或运行现场。交付正文放进 content；ask 发起问题，reply 回答开放问题，report 或 blocked 终结当前工作。',
+      parameters: { kind: { ...text, enum: commanderHandoffKinds, required: true },
         content: { ...text, required: true } },
       output: { schema: accepted, render: (_args, value) => json(value) },
-      execute: (args, exec) => interactions.handoff(exec, args),
+      async execute(args, exec) {
+        await interactions.handoff(exec, args)
+        return { accepted: true as const }
+      },
     }))
   }
 
   if (role === 'architect') {
     tools.push(defineTool({
-      name: 'team_finish',
-      description: '当前团队任务已经正常完成，且所有团队交互都已结清时调用。它不是停止或取消任务的工具。',
-      parameters: {},
-      output: { schema: accepted, render: (_args, value) => json(value) },
-      async execute(_args, exec) {
-        await interactions.finish(exec)
-        return { accepted: true }
-      },
+      name: 'reply_user',
+      description: '回复用户并结束当前 turn。content 是用户会看到的正文。用于本轮不需要继续等待团队或用户输入的情况。',
+      parameters: { content: { ...text, required: true } },
+      output: { schema: terminalOutput, render: terminalRender },
+      execute: ({ content }, exec) => interactions.architectTool(exec, { kind: 'reply_user', content }, content),
     }), defineTool({
       name: 'waiting_user',
-      description: '登记正在等待真实用户输入，并立即结束当前 turn。等待期间指挥官消息可以继续到达，但不会解除等待或启动架构师 turn；只有真实用户输入到达后才恢复。',
-      parameters: {},
-      output: { schema: accepted, render: (_args, value) => json(value) },
-      async execute(_args, exec) {
-        await interactions.waitingUser(exec)
-        exec.concludeTurn()
-        return { accepted: true }
-      },
+      description: '向用户提出需要回答的问题，登记等待真实用户输入，并结束当前 turn。display 是用户会看到的提问；省略时使用 question 正文。等待期间指挥官消息会保留，只有真实用户输入会恢复架构师。',
+      parameters: { question: { ...text, required: true }, display: text },
+      output: { schema: terminalOutput, render: terminalRender },
+      execute: ({ question, display }, exec) =>
+        interactions.architectTool(exec, { kind: 'waiting_user', question }, display ?? question),
+    }), defineTool({
+      name: 'wait_team',
+      description: '本轮已经处理完现有团队消息，接下来等待团队继续执行或回报。调用后结束当前 turn；display 用于本轮需要展示给用户的简短说明。',
+      parameters: { display: text },
+      output: { schema: terminalOutput, render: terminalRender },
+      execute: ({ display }, exec) => interactions.architectTool(exec, { kind: 'wait_team' }, display),
+    }), defineTool({
+      name: 'start_work',
+      description: '把一片新的团队工作交给指挥官并结束当前 turn。content 是指挥官收到的完整工作说明；display 是需要展示给用户的说明。',
+      parameters: { content: { ...text, required: true }, display: text },
+      output: { schema: terminalOutput, render: terminalRender },
+      execute: ({ content, display }, exec) =>
+        interactions.architectTool(exec, { kind: 'start_work', content }, display),
+    }), defineTool({
+      name: 'supplement_work',
+      description: '在当前开放工作内给指挥官追加要求并结束当前 turn。content 是完整的新增要求；display 是需要展示给用户的说明。',
+      parameters: { content: { ...text, required: true }, display: text },
+      output: { schema: terminalOutput, render: terminalRender },
+      execute: ({ content, display }, exec) =>
+        interactions.architectTool(exec, { kind: 'supplement_work', content }, display),
+    }), defineTool({
+      name: 'ask_commander',
+      description: '向指挥官提出一个需要它回答的问题并结束当前 turn。content 是问题正文；display 是需要展示给用户的说明。',
+      parameters: { content: { ...text, required: true }, display: text },
+      output: { schema: terminalOutput, render: terminalRender },
+      execute: ({ content, display }, exec) =>
+        interactions.architectTool(exec, { kind: 'ask_commander', content }, display),
+    }), defineTool({
+      name: 'reply_commander',
+      description: '回答指挥官当前等待的问题并结束当前 turn。content 是完整答复；display 是需要展示给用户的说明。',
+      parameters: { content: { ...text, required: true }, display: text },
+      output: { schema: terminalOutput, render: terminalRender },
+      execute: ({ content, display }, exec) =>
+        interactions.architectTool(exec, { kind: 'reply_commander', content }, display),
+    }), defineTool({
+      name: 'team_finish',
+      description: '团队交互已经全部结清、当前团队任务正常完成时调用，并结束当前 turn。display 是给用户的完成说明。',
+      parameters: { display: text },
+      output: { schema: terminalOutput, render: terminalRender },
+      execute: ({ display }, exec) => interactions.architectTool(exec, { kind: 'team_finish' }, display),
     }), defineTool({
       name: 'team_stop',
-      description: '用户要求终止当前团队任务，或任务需要中途停止时调用。它会停止团队 Agent、结清当前团队的 work、question、task 交互，并停止后续巡检；用户通道不受影响。',
-      parameters: { reason: { ...text, required: true } },
-      output: { schema: { type: 'object', additionalProperties: false, properties: {
-        accepted: { type: 'boolean' }, reason: text,
-      } }, render: (_args, value) => json(value) },
-      execute: ({ reason }, exec) => interactions.stop(exec, reason),
+      description: '用户要求终止当前团队任务，或任务需要中途停止时调用。它会停止团队、结清团队交互并结束当前 turn。reason 记录停止原因；display 是给用户的停止说明。',
+      parameters: { reason: { ...text, required: true }, display: text },
+      output: { schema: terminalOutput, render: terminalRender },
+      execute: ({ reason, display }, exec) =>
+        interactions.architectTool(exec, { kind: 'team_stop', reason }, display),
     }))
   }
 

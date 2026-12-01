@@ -1,7 +1,10 @@
-import type { ReactNode } from 'react'
+import { useMemo, type ReactNode } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
+import { MarkdownText, type MarkdownLabels } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {} from '@deepseek-ai/dsh-client-ui-commands/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type { ConversationNodeDefinition } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type {} from '@deepseek-ai/dsh-client-ui-slots'
 import { AgentNetworkPanel } from './agent-network/card.tsx'
@@ -17,6 +20,42 @@ export type { AgentNetworkForest, AgentNetworkNode } from './agent-network/model
 const TAB_ID = 'arch-team-agent-network'
 const TAB_KIND = 'arch-team-agent-network'
 
+interface TerminalDisplayData {
+  readonly turn: number
+  readonly step: number
+  readonly time: number
+  readonly text: string
+}
+
+declare module '@deepseek-ai/dsh-client-ui-chat/client' {
+  interface ChatNodeDataMap {
+    'arch-team-display': TerminalDisplayData
+  }
+}
+
+interface TerminalDisplayState extends TerminalDisplayData {
+  readonly seq: number
+}
+
+interface UserDisplayEvent {
+  readonly type: 'plugin:dsh-arch-team/user-display'
+  readonly seq: number
+  readonly time: number
+  readonly data: {
+    readonly turn: number
+    readonly step: number
+    readonly text: string
+  }
+}
+
+function userDisplayEvent(event: unknown): UserDisplayEvent | undefined {
+  if (typeof event !== 'object' || event === null) return undefined
+  const value = event as { type?: unknown }
+  return value.type === 'plugin:dsh-arch-team/user-display'
+    ? event as UserDisplayEvent
+    : undefined
+}
+
 interface TabProps {
   sessionId?: string | undefined
 }
@@ -29,14 +68,21 @@ interface InputRightProps {
   sessionId: string
 }
 
+interface TerminalDisplayViewProps {
+  node: {
+    data: TerminalDisplayData
+  }
+  t?: (key: string, params?: Record<string, unknown>) => string
+}
+
 export const name = 'arch-team-agent-network'
 
-export const inject = ['commandUi', 'sessions', 'slots', 'sidebarRightTabs']
+export const inject = ['commandUi', 'sessions', 'slots', 'sidebarRightTabs', 'uiConversation']
 
 interface ClientContext extends Context {
   slots: {
     inject(
-      name: 'sidebar.right.pane.tab' | 'conversation.session.header.actions' | 'conversation.input.right',
+      name: 'sidebar.right.pane.tab' | 'conversation.session.header.actions' | 'conversation.input.right' | 'conversation.chat.node',
       setup: () => () => void,
     ): () => void
     register(options: { name: 'sidebar.right.pane.tab'; key: string }, component: (props: TabProps) => ReactNode): () => void
@@ -48,7 +94,67 @@ interface ClientContext extends Context {
       options: { name: 'conversation.input.right'; id: string; order: number },
       component: (props: InputRightProps) => ReactNode,
     ): () => void
+    register(
+      options: { name: 'conversation.chat.node'; key: string },
+      component: (props: TerminalDisplayViewProps) => ReactNode,
+    ): () => void
   }
+}
+
+const terminalDisplayDefinition: ConversationNodeDefinition<TerminalDisplayState> = {
+  kind: 'arch-team-display',
+  target: 'chat',
+  match: (event) => {
+    const display = userDisplayEvent(event)
+    return display === undefined ? null : { id: String(display.seq), role: 'start' }
+  },
+  start: (_context, match) => {
+    const event = userDisplayEvent(match.event)
+    if (event === undefined) throw new Error('arch-team-display start requires plugin:dsh-arch-team/user-display')
+    return {
+      seq: event.seq,
+      time: event.time,
+      turn: event.data.turn,
+      step: event.data.step,
+      text: event.data.text,
+    }
+  },
+  update: context => context.state,
+  buildViewNode: context => context.state === undefined ? null : {
+    key: context.key,
+    kind: 'arch-team-display',
+    id: context.id,
+    target: 'chat',
+    anchorSeq: context.state.seq,
+    location: context.start?.location ?? { kind: 'unresolved' },
+    visibility: 'visible',
+    data: {
+      turn: context.state.turn,
+      step: context.state.step,
+      time: context.state.time,
+      text: context.state.text,
+    },
+  },
+}
+
+function TerminalDisplayView({ node, t }: TerminalDisplayViewProps) {
+  const labels = useMemo<MarkdownLabels>(() => ({
+    code: {
+      copyLabel: t?.('copy') ?? '复制',
+      copiedLabel: t?.('copied') ?? '已复制',
+      toolbarLabels: {
+        codeLabel: t?.('codeBlock.title') ?? '代码',
+        wrapLabel: t?.('codeBlock.wrap') ?? '自动换行',
+        unwrapLabel: t?.('codeBlock.unwrap') ?? '取消自动换行',
+      },
+    },
+    footnotes: t?.('markdown.footnotes') ?? '脚注',
+  }), [t])
+  return (
+    <div className="atnet-assistant-display" role="article">
+      <MarkdownText text={node.data.text} labels={labels} />
+    </div>
+  )
 }
 
 function installStyles(): () => void {
@@ -69,6 +175,7 @@ function installStyles(): () => void {
 export function apply(raw: Context): void {
   const ctx = raw as ClientContext
   ctx.effect(installStyles, 'arch-team-agent-network: styles')
+  ctx.effect(() => ctx.uiConversation.events.register(terminalDisplayDefinition), 'arch-team-terminal-display: node')
   registerSubagentCompactCommand(ctx)
   ctx.effect(() => ctx.sidebarRightTabs.register({
     id: TAB_ID,
@@ -97,4 +204,8 @@ export function apply(raw: Context): void {
     { name: 'conversation.input.right', id: 'arch-team-recovery', order: 15 },
     (props: InputRightProps) => <TeamRecoveryAction sessionId={props.sessionId} />,
   )), 'arch-team-agent-network: input recovery')
+  ctx.effect(() => ctx.slots.inject('conversation.chat.node', () => ctx.slots.register(
+    { name: 'conversation.chat.node', key: 'arch-team-display' },
+    TerminalDisplayView,
+  )), 'arch-team-terminal-display: renderer')
 }

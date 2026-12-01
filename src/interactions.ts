@@ -1,9 +1,23 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { BlockAssembler, LlmError, createUserMessage, type FinishReason } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-subagent'
-import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
+import type { ToolExecution, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { SessionId, type SessionId as SessionIdType } from '@deepseek-ai/dsh-session'
+import {
+  appendUserDisplay,
+  actionContent,
+  lastAssistantVisibleText,
+  parseRecoveryDecision,
+  recordTerminalIntent,
+  recoveryMessage,
+  terminalIntentFor,
+  terminalOptions,
+  visibleDisplay,
+  type ArchitectRecoveryDecision,
+  type ArchitectTerminalKind,
+  type TerminalAvailability,
+} from './architect-terminal.ts'
 import { deliveryOwners, specialistRoles } from './state/schema.ts'
 import type { DeliveryKind, LedgerChannel, LedgerNode, MemberRole, SpecialistRole } from './state/schema.ts'
 import type { LedgerService } from './state/ledger.ts'
@@ -12,6 +26,17 @@ import type { TeamService } from './team.ts'
 
 type Team = Awaited<ReturnType<TeamService['contextOf']>>
 type Handoff = 'work' | 'supplement' | 'ask' | 'reply' | 'report' | 'blocked'
+
+export type ArchitectToolAction =
+  | { readonly kind: 'reply_user'; readonly content: string }
+  | { readonly kind: 'waiting_user'; readonly question: string }
+  | { readonly kind: 'wait_team' }
+  | { readonly kind: 'start_work'; readonly content: string }
+  | { readonly kind: 'supplement_work'; readonly content: string }
+  | { readonly kind: 'ask_commander'; readonly content: string }
+  | { readonly kind: 'reply_commander'; readonly content: string }
+  | { readonly kind: 'team_finish' }
+  | { readonly kind: 'team_stop'; readonly reason: string }
 
 const deliveryNames: Readonly<Record<DeliveryKind, string>> = {
   document: '文档工作',
@@ -33,10 +58,21 @@ export class TeamError extends Error {
   constructor(message: string, readonly code: string) { super(message); this.name = 'TeamError' }
 }
 
+function requireContent(content: string, kind: ArchitectTerminalKind): string {
+  const text = content.trim()
+  if (text === '') throw new TeamError(`终止动作 ${kind} 缺少内容。`, 'ARCH_TERMINAL_RESPONSE')
+  return text
+}
+
 export class Interactions {
   private readonly questions = new Map<SessionIdType, PromiseWithResolvers<string>>()
   private readonly stopping = new Map<SessionIdType, SessionIdType>()
   private readonly waiting = new Set<SessionIdType>()
+  private readonly terminalDisplayPending = new Map<ToolExecution, {
+    readonly agent: Agent
+    readonly turn: number
+    readonly text: string
+  }>()
   private disposed = false
 
   constructor(
@@ -45,7 +81,15 @@ export class Interactions {
     private readonly teams: TeamService,
     private readonly ledger: LedgerService,
     private readonly stopTeam: (rootId: SessionIdType) => Promise<void>,
-  ) {}
+  ) {
+    ctx.on('tools/result', (exec, result) => {
+      const pending = this.terminalDisplayPending.get(exec)
+      if (pending === undefined) return
+      this.terminalDisplayPending.delete(exec)
+      if (result.isError || exec.agent !== pending.agent) return
+      appendUserDisplay(pending.agent, pending.turn, pending.text)
+    })
+  }
 
   async handoff(exec: ToolRunContext, input: { kind: Handoff; content: string }) {
     if (!exec.agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
@@ -53,38 +97,66 @@ export class Interactions {
     if (team.role === 'architect' && (this.waiting.has(team.rootId) || team.root.waitingUser === true)) {
       throw new TeamError('当前正在等待用户回答。请先结束当前 turn，收到真实用户回复后再继续团队交互。', 'ARCH_WAITING_USER')
     }
-    const target = team.role === 'architect' ? this.member(team, 'commander').childId
-      : team.role === 'commander' ? team.rootId
-      : (() => { throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH') })()
     if (team.role === 'architect') {
       if (!['work', 'supplement', 'ask', 'reply'].includes(input.kind)) {
         throw new TeamError(`architect cannot send ${input.kind}`, 'ARCH_ROLE_MISMATCH')
       }
-    } else if (!['ask', 'reply', 'report', 'blocked'].includes(input.kind)) {
+      return this.architectHandoff(team, exec.agent, input.kind as 'work' | 'supplement' | 'ask' | 'reply', input.content, exec.signal)
+    }
+    if (team.role !== 'commander') {
+      throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
+    }
+    if (!['ask', 'reply', 'report', 'blocked'].includes(input.kind)) {
       throw new TeamError(`commander cannot send ${input.kind}`, 'ARCH_ROLE_MISMATCH')
     }
-    if (team.role === 'commander' || input.kind !== 'work') this.assertActive(team)
-    const from: LedgerNode = team.role
-    const to: LedgerNode = team.role === 'architect' ? 'commander' : 'architect'
-    if (team.role === 'architect' && input.kind === 'work') {
-      const openWork = this.ledger.balance(team.rootId, from, to, 'work') !== 0
-      if (openWork) {
-        throw new TeamError('当前已有进行中的 work。请使用 supplement 追加要求，或等待这次 work 收口。', 'ARCH_LEDGER_OPEN')
-      }
-    }
-    if (team.role === 'architect' && input.kind === 'supplement') {
-      if (team.root.activeTask !== true
-        || this.ledger.balance(team.rootId, from, to, 'work') === 0) {
-        throw new TeamError('当前没有可以补充的 work。请先发起 work。', 'ARCH_LEDGER_NO_DEBT')
-      }
-      await this.sendText(exec.agent, SessionId(target), `Team supplement\n\n${input.content}`, exec.signal)
-      return { accepted: true as const }
-    }
+    this.assertActive(team)
+    const target = SessionId(team.rootId)
+    const from: LedgerNode = 'commander'
+    const to: LedgerNode = 'architect'
     const channel = this.handoffChannel(team.rootId, from, to, team.role, input.kind)
-    await this.sendText(exec.agent, SessionId(target), `Team ${input.kind}\n\n${input.content}`, exec.signal)
+    await this.sendText(exec.agent, target, `Team ${input.kind}\n\n${input.content}`, exec.signal)
     await this.ledger.record(team.rootId, from, to, channel)
-    if (team.role === 'architect' && input.kind === 'work') await this.setActiveTask(team.rootId, true)
     return { accepted: true as const }
+  }
+
+  async architectTool(
+    exec: ToolRunContext,
+    action: ArchitectToolAction,
+    display?: string | undefined,
+  ): Promise<{ accepted: true; display: string }> {
+    if (!exec.agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
+    const team = await this.teams.contextOf(exec.agent)
+    if (team.role !== 'architect') throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
+    const turn = this.ctx.agents.turnBoundaryOf(exec.agent.session).lastTurn
+    if (turn <= 0) throw new TeamError(`Session ${exec.agent.id}: terminal tool ran outside a turn`, 'ARCH_TERMINAL_TURN')
+    if (terminalIntentFor(exec.agent, turn)) {
+      throw new TeamError(`Session ${exec.agent.id}: turn ${turn} already has a terminal intent`, 'ARCH_TERMINAL_DUPLICATE')
+    }
+    await this.applyArchitectAction(exec.agent, team, action, exec.signal)
+    const text = display?.trim() || ''
+    recordTerminalIntent(exec.agent, turn, action.kind, text || undefined)
+    if (text !== '') this.terminalDisplayPending.set(exec, { agent: exec.agent, turn, text })
+    exec.concludeTurn()
+    return { accepted: true, display: text }
+  }
+
+  async reconcileTerminal(agent: Agent, turn: number, signal: AbortSignal): Promise<void> {
+    if (turn <= 0) throw new TeamError(`Session ${agent.id}: terminal check ran outside a turn`, 'ARCH_TERMINAL_TURN')
+    if (terminalIntentFor(agent, turn)) return
+    const team = await this.teams.contextOf(agent)
+    if (team.role !== 'architect') throw new Error(`Session ${agent.id}: terminal recovery requires architect`)
+    const availability = this.terminalAvailability(team)
+    const options = terminalOptions(availability)
+    const existingDisplay = lastAssistantVisibleText(agent, turn)
+    const assistantText = await this.requestTerminalDecision(agent, turn, existingDisplay, options, signal)
+    const decision = parseRecoveryDecision(assistantText, options.map(option => option.kind), existingDisplay)
+    if (decision.kind === 'unknown') {
+      throw new TeamError(`架构师终止意图无法确定：${decision.reason ?? '未提供原因'}`, 'ARCH_TERMINAL_UNKNOWN')
+    }
+    const action = this.recoveryAction(decision, existingDisplay)
+    await this.applyArchitectAction(agent, team, action, signal)
+    recordTerminalIntent(agent, turn, decision.kind, visibleDisplay(decision, existingDisplay) || undefined)
+    appendUserDisplay(agent, turn, visibleDisplay(decision, existingDisplay))
   }
 
   async delegate(exec: ToolRunContext, input: { target: MemberRole; delivery: DeliveryKind; work: string }) {
@@ -267,39 +339,21 @@ export class Interactions {
     if (!exec.agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
     const team = await this.teams.contextOf(exec.agent)
     if (team.role !== 'architect') throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
-    if (this.waiting.has(team.rootId) || team.root.waitingUser === true) {
-      throw new TeamError('当前正在等待用户回答，不能结束团队工作。', 'ARCH_WAITING_USER')
-    }
-    if (team.root.activeTask !== true) throw new TeamError('当前没有可结束的团队工作。', 'ARCH_WORK_NOT_FOUND')
-    this.ledger.assertTeamSettled(team.rootId)
-    await this.setActiveTask(team.rootId, false)
+    await this.finishArchitect(exec.agent, team)
   }
 
   async waitingUser(exec: ToolRunContext): Promise<void> {
     if (!exec.agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
     const team = await this.teams.contextOf(exec.agent)
     if (team.role !== 'architect') throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
-    this.waiting.add(team.rootId)
-    try {
-      await this.setWaitingUser(team.rootId, true)
-    } catch (error: unknown) {
-      this.waiting.delete(team.rootId)
-      throw error
-    }
+    await this.setWaitingRoot(team.rootId)
   }
 
   async stop(exec: ToolRunContext, reason: string) {
     if (!exec.agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
     const team = await this.teams.contextOf(exec.agent)
     if (team.role !== 'architect') throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
-    if (this.waiting.has(team.rootId) || team.root.waitingUser === true) {
-      throw new TeamError('当前正在等待用户回答，不能停止团队工作。', 'ARCH_WAITING_USER')
-    }
-    if (team.root.activeTask !== true) throw new TeamError('当前没有可停止的团队工作。', 'ARCH_WORK_NOT_FOUND')
-    await this.setActiveTask(team.rootId, false)
-    this.cancelQuestions(team.rootId)
-    await this.stopTeam(team.rootId)
-    await this.ledger.settleTeam(team.rootId)
+    await this.stopArchitect(exec.agent, team, reason)
     return { accepted: true as const, reason }
   }
 
@@ -357,6 +411,10 @@ export class Interactions {
     if (state?.role !== 'architect') throw new TeamError(`Session ${agent.id}: user reply belongs to the architect`, 'ARCH_ROLE_MISMATCH')
     const rootId = SessionId(state.rootSessionId)
     if (!this.ledger.hasCredit(rootId, 'architect', 'user', 'user')) return
+    if (terminalIntentFor(agent, turn)) {
+      await this.ledger.record(rootId, 'architect', 'user', 'user')
+      return
+    }
     const reply = agent.session.snapshotEvents().filter(event => event.type === 'assistant/message'
       && event.data.turn === turn
       && event.data.message.content.some(block => block.type === 'text' && block.text.trim().length > 0)
@@ -368,6 +426,7 @@ export class Interactions {
   dispose(): void {
     this.disposed = true
     this.waiting.clear()
+    this.terminalDisplayPending.clear()
     for (const waiter of this.questions.values()) waiter.reject(new TeamError('Team interactions stopped', 'ARCH_STOPPED'))
     this.questions.clear()
   }
@@ -384,6 +443,16 @@ export class Interactions {
       if (current?.role !== 'architect') throw new TeamError(`Missing architect state ${rootId}`, 'ARCH_STATE_MISSING')
       return { ...current, revision: current.revision + 1, waitingUser: waiting }
     }))
+  }
+
+  private async setWaitingRoot(rootId: SessionIdType): Promise<void> {
+    this.waiting.add(rootId)
+    try {
+      await this.setWaitingUser(rootId, true)
+    } catch (error: unknown) {
+      this.waiting.delete(rootId)
+      throw error
+    }
   }
 
   private assertActive(team: Team): void {
@@ -411,6 +480,180 @@ export class Interactions {
       throw new TeamError(`${role} 当前不在这个固定团队中。请新建团队会话后使用该成员。`, 'ARCH_STATE_MISSING')
     }
     return member
+  }
+
+  private terminalAvailability(team: Team): TerminalAvailability {
+    const entries = this.ledger.entries(team.rootId)
+    const teamEntries = entries.filter(entry => entry.channel !== 'user')
+    return {
+      teamReady: team.root.team.state === 'ready',
+      activeTask: team.root.activeTask === true,
+      openWork: this.ledger.balance(team.rootId, 'architect', 'commander', 'work') !== 0,
+      openQuestion: this.ledger.balance(team.rootId, 'commander', 'architect', 'question') > 0,
+      openTeamInteraction: teamEntries.some(entry => entry.balance !== 0),
+      teamSettled: teamEntries.every(entry => entry.balance === 0),
+    }
+  }
+
+  private async requestTerminalDecision(
+    agent: Agent,
+    turn: number,
+    existingDisplay: string,
+    options: ReturnType<typeof terminalOptions>,
+    signal: AbortSignal,
+  ): Promise<string> {
+    const route = agent.session.requestHeader()?.config
+    const selected = agent.model.current()
+    const provider = route?.provider ?? selected?.provider
+    const model = route?.model ?? selected?.model
+    if (!provider || !model) throw new Error(`Session ${agent.id}: terminal recovery has no model route`)
+    const assembler = new BlockAssembler()
+    for await (const chunk of this.ctx.llm.stream({
+      ...route,
+      provider,
+      model,
+      messages: [...agent.session.deriveMessages(), recoveryMessage({ turn, existingDisplay, options })],
+      maxTokens: Math.min(route?.maxTokens ?? 4096, 4096),
+      temperature: 0,
+      sessionId: agent.id,
+      purpose: 'arch-team-terminal-recovery',
+      signal,
+    })) {
+      signal.throwIfAborted()
+      assembler.push(chunk)
+    }
+    signal.throwIfAborted()
+    this.assertFinish(assembler.finish)
+    const raw = assembler.blocks()
+      .filter(block => block.type === 'text')
+      .map(block => block.text)
+      .join('')
+    if (raw.trim() === '') throw new TeamError('终止意图恢复没有返回文本。', 'ARCH_TERMINAL_RESPONSE')
+    return raw
+  }
+
+  private assertFinish(finish: FinishReason): void {
+    if (finish.kind === 'error' || finish.kind === 'aborted') {
+      throw new LlmError(finish.failure.message, finish.failure.code, finish.failure)
+    }
+    if (finish.kind === 'max-tokens') throw new TeamError('终止意图恢复输出达到 token 上限。', 'ARCH_TERMINAL_RESPONSE')
+  }
+
+  private recoveryAction(decision: ArchitectRecoveryDecision, existingDisplay: string): ArchitectToolAction {
+    const content = actionContent(decision, existingDisplay)
+    switch (decision.kind) {
+      case 'reply_user': return { kind: decision.kind, content: content || visibleDisplay(decision, existingDisplay) }
+      case 'waiting_user': return { kind: decision.kind, question: requireContent(content, decision.kind) }
+      case 'wait_team': return { kind: decision.kind }
+      case 'start_work': return { kind: decision.kind, content: requireContent(content, decision.kind) }
+      case 'supplement_work': return { kind: decision.kind, content: requireContent(content, decision.kind) }
+      case 'ask_commander': return { kind: decision.kind, content: requireContent(content, decision.kind) }
+      case 'reply_commander': return { kind: decision.kind, content: requireContent(content, decision.kind) }
+      case 'team_finish': return { kind: decision.kind }
+      case 'team_stop': return { kind: decision.kind, reason: requireContent(content, decision.kind) }
+      case 'unknown': throw new TeamError('unknown terminal recovery action reached execution', 'ARCH_TERMINAL_UNKNOWN')
+    }
+  }
+
+  private async applyArchitectAction(
+    agent: Agent,
+    team: Team,
+    action: ArchitectToolAction,
+    signal: AbortSignal,
+  ): Promise<void> {
+    if (team.root.waitingUser === true && action.kind !== 'waiting_user' && action.kind !== 'reply_user') {
+      throw new TeamError('当前正在等待用户回答。请先结束当前 turn，收到真实用户回复后再继续团队交互。', 'ARCH_WAITING_USER')
+    }
+    const commanderQuestion = this.ledger.balance(team.rootId, 'commander', 'architect', 'question') > 0
+    if (commanderQuestion
+      && action.kind !== 'reply_commander'
+      && action.kind !== 'reply_user'
+      && action.kind !== 'waiting_user'
+      && action.kind !== 'team_stop') {
+      throw new TeamError('指挥官当前有等待回答的问题。本轮先用 reply_commander 回答它，或等待用户输入。', 'ARCH_QUESTION_OPEN')
+    }
+    switch (action.kind) {
+      case 'reply_user':
+        return
+      case 'waiting_user':
+        if (team.root.waitingUser !== true) await this.setWaitingRoot(team.rootId)
+        return
+      case 'wait_team':
+        this.assertActive(team)
+        if (!this.ledger.entries(team.rootId).some(entry => entry.channel !== 'user' && entry.balance !== 0)) {
+          throw new TeamError('wait_team 被拒绝：当前没有等待中的团队交互。', 'ARCH_LEDGER_NO_DEBT')
+        }
+        return
+      case 'start_work':
+      case 'supplement_work':
+      case 'ask_commander':
+      case 'reply_commander': {
+        const kind = action.kind === 'start_work'
+          ? 'work'
+          : action.kind === 'supplement_work'
+            ? 'supplement'
+            : action.kind === 'ask_commander' ? 'ask' : 'reply'
+        await this.architectHandoff(team, agent, kind, action.content, signal)
+        return
+      }
+      case 'team_finish':
+        await this.finishArchitect(agent, team)
+        return
+      case 'team_stop':
+        await this.stopArchitect(agent, team, action.reason)
+        return
+    }
+  }
+
+  private async architectHandoff(
+    team: Team,
+    agent: Agent,
+    kind: 'work' | 'supplement' | 'ask' | 'reply',
+    content: string,
+    signal: AbortSignal,
+  ): Promise<void> {
+    if (content.trim() === '') throw new TeamError(`${kind} 需要正文内容。`, 'ARCH_BAD_CALL')
+    const from: LedgerNode = 'architect'
+    const to: LedgerNode = 'commander'
+    const target = SessionId(this.member(team, 'commander').childId)
+    if (kind === 'work') {
+      if (this.ledger.balance(team.rootId, from, to, 'work') !== 0) {
+        throw new TeamError('当前已有进行中的 work。请使用 supplement_work 追加要求，或等待这次 work 收口。', 'ARCH_LEDGER_OPEN')
+      }
+    } else {
+      this.assertActive(team)
+    }
+    if (kind === 'supplement') {
+      if (this.ledger.balance(team.rootId, from, to, 'work') === 0) {
+        throw new TeamError('当前没有可以补充的 work。请先发起工作。', 'ARCH_LEDGER_NO_DEBT')
+      }
+      await this.sendText(agent, target, `Team supplement\n\n${content}`, signal)
+      return
+    }
+    const channel = this.handoffChannel(team.rootId, from, to, 'architect', kind)
+    await this.sendText(agent, target, `Team ${kind}\n\n${content}`, signal)
+    await this.ledger.record(team.rootId, from, to, channel)
+    if (kind === 'work') await this.setActiveTask(team.rootId, true)
+  }
+
+  private async finishArchitect(agent: Agent, team: Team): Promise<void> {
+    if (this.waiting.has(team.rootId) || team.root.waitingUser === true) {
+      throw new TeamError('当前正在等待用户回答，不能结束团队工作。', 'ARCH_WAITING_USER')
+    }
+    if (team.root.activeTask !== true) throw new TeamError('当前没有可结束的团队工作。', 'ARCH_WORK_NOT_FOUND')
+    this.ledger.assertTeamSettled(team.rootId)
+    await this.setActiveTask(team.rootId, false)
+  }
+
+  private async stopArchitect(agent: Agent, team: Team, reason: string): Promise<void> {
+    if (this.waiting.has(team.rootId) || team.root.waitingUser === true) {
+      throw new TeamError('当前正在等待用户回答，不能停止团队工作。', 'ARCH_WAITING_USER')
+    }
+    if (team.root.activeTask !== true) throw new TeamError('当前没有可停止的团队工作。', 'ARCH_WORK_NOT_FOUND')
+    await this.setActiveTask(team.rootId, false)
+    this.cancelQuestions(team.rootId)
+    await this.stopTeam(team.rootId)
+    await this.ledger.settleTeam(team.rootId)
   }
 
   private async sendText(agent: Agent, target: SessionIdType, text: string, signal: AbortSignal): Promise<void> {
@@ -465,9 +708,8 @@ export class Interactions {
         }
         return 'question'
       }
-      if (this.ledger.balance(rootId, from, to, 'question') > 0) return 'question'
-      if (this.ledger.balance(rootId, from, to, 'work') > 0) return 'work'
-      throw new TeamError('当前没有可以回复的问题或可以收口的 work。', 'ARCH_LEDGER_NO_DEBT')
+      if (this.ledger.balance(rootId, to, from, 'question') > 0) return 'question'
+      throw new TeamError('当前没有需要回复的指挥官问题。', 'ARCH_LEDGER_NO_DEBT')
     }
     throw new TeamError(`${role} cannot account ${kind}`, 'ARCH_ROLE_MISMATCH')
   }
