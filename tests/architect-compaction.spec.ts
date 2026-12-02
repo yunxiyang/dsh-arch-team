@@ -161,21 +161,22 @@ describe('architect source segmentation', () => {
     expect(tail).toEqual([])
   })
 
-  it('compacts through the second-to-last complete segment only', () => {
-    const one = segmentSource([source(1, 1, 50 * 1024)])
-    const two = segmentSource([
-      source(1, 1, 50 * 1024),
-      source(2, 2, 50 * 1024),
-    ])
-    const three = segmentSource([
-      source(1, 1, 50 * 1024),
-      source(2, 2, 50 * 1024),
-      source(3, 3, 50 * 1024),
-    ])
+  it('requires six complete segments and compacts through the third-to-last', () => {
+    const segmented = Array.from({ length: 7 }, (_, index) => segmentSource(
+      Array.from({ length: index + 1 }, (_, segment) => (
+        source(segment + 1, segment + 1, 50 * 1024)
+      )),
+    ))
 
-    expect(selectAutomaticCompactionEnd(one.segments)).toBeNull()
-    expect(selectAutomaticCompactionEnd(two.segments)).toBe(two.segments[0]!.endSeq)
-    expect(selectAutomaticCompactionEnd(three.segments)).toBe(three.segments[1]!.endSeq)
+    for (const result of segmented.slice(0, 5)) {
+      expect(selectAutomaticCompactionEnd(result.segments)).toBeNull()
+    }
+    expect(segmented[5]!.segments).toHaveLength(6)
+    expect(selectAutomaticCompactionEnd(segmented[5]!.segments))
+      .toBe(segmented[5]!.segments[3]!.endSeq)
+    expect(segmented[6]!.segments).toHaveLength(7)
+    expect(selectAutomaticCompactionEnd(segmented[6]!.segments))
+      .toBe(segmented[6]!.segments[4]!.endSeq)
   })
 })
 

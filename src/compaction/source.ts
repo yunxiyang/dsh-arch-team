@@ -279,8 +279,8 @@ export function segmentSource(entries: readonly SourceEntry[]): { segments: Sour
 }
 
 export function selectAutomaticCompactionEnd(segments: readonly SourceSegment[]): SessionSeq | null {
-  if (segments.length < 2) return null
-  return segments[segments.length - 2]!.endSeq
+  if (segments.length < 6) return null
+  return segments[segments.length - 3]!.endSeq
 }
 
 export function renderSourceSegment(segment: SourceSegment): string {
