@@ -311,15 +311,6 @@ export function applyAgentNetworkState(
         : live.entries
           .filter(entry => entry.node === role && entry.channel !== 'user')
           .reduce((sum, entry) => sum + entry.balance, 0)
-      if (!live.activeTask) {
-        return {
-          ...node,
-          label: role ?? node.label,
-          ledgerBalance,
-          running: false,
-          runtimeState: 'idle',
-        }
-      }
       const isRunning = running.get(node.id) === true || node.running
       const waiting = role !== undefined && live.entries.some(entry =>
         entry.node === role && entry.balance < 0 && entry.channel !== 'user')

@@ -288,7 +288,7 @@ export function AgentNetworkCard({
         {totalTokens > 0 ? <span className="atnet-chip">上下文合计 {compactNumber(totalTokens)}</span> : null}
         {forest?.waitingUser === true
           ? <span className="atnet-chip atnet-chip-waiting-user">waiting user</span>
-          : forest?.activeTask === true
+          : running > 0
             ? <span className="atnet-chip atnet-chip-working">working</span>
             : null}
         {forest !== null && forest.nodes.length > 7 ? (

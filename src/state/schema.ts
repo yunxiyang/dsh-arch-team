@@ -50,6 +50,7 @@ export const snapshotSchema = z.union([
     role: z.literal('architect'),
     activeTask: z.boolean().optional(),
     waitingUser: z.boolean().optional(),
+    taskList: z.string().optional(),
     team: z.discriminatedUnion('state', [initializingTeam, readyTeam]),
   }),
   base.extend({ role: memberRoleSchema }),

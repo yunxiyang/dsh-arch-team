@@ -23,6 +23,7 @@ import type { DeliveryKind, LedgerChannel, LedgerNode, MemberRole, SpecialistRol
 import type { LedgerService } from './state/ledger.ts'
 import type { StateStore } from './state/store.ts'
 import type { TeamService } from './team.ts'
+import { activeTaskCount, activeTaskRule } from './task-list.ts'
 
 type Team = Awaited<ReturnType<TeamService['contextOf']>>
 type Handoff = 'work' | 'supplement' | 'ask' | 'reply' | 'report' | 'blocked'
@@ -370,6 +371,32 @@ export class Interactions {
     }
   }
 
+  async readTaskList(exec: ToolRunContext): Promise<{ content: string }> {
+    if (!exec.agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
+    const team = await this.teams.contextOf(exec.agent)
+    if (team.role !== 'architect') throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
+    return { content: team.root.taskList ?? '' }
+  }
+
+  async updateTaskList(exec: ToolRunContext, input: { content: string }): Promise<{ content: string }> {
+    if (!exec.agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
+    const team = await this.teams.contextOf(exec.agent)
+    if (team.role !== 'architect') throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
+    const content = input.content.trim()
+    const active = activeTaskCount(content)
+    if (active > 1) {
+      throw new TeamError(
+        `任务清单包含 ${String(active)} 个 active: true。请只保留一个当前推进中的任务后重新提交。`,
+        'ARCH_TASK_LIST_MULTIPLE_ACTIVE',
+      )
+    }
+    await this.store.withTeamLock(team.rootId, tx => tx.update(team.rootId, current => {
+      if (current?.role !== 'architect') throw new TeamError(`Missing architect state ${team.rootId}`, 'ARCH_STATE_MISSING')
+      return { ...current, revision: current.revision + 1, taskList: content }
+    }))
+    return { content }
+  }
+
   async clearWaitingUser(agent: Agent): Promise<void> {
     const state = this.store.read(agent.session)
     if (state?.role !== 'architect' || state.waitingUser !== true) return
@@ -488,6 +515,7 @@ export class Interactions {
     return {
       teamReady: team.root.team.state === 'ready',
       activeTask: team.root.activeTask === true,
+      taskListActive: activeTaskCount(team.root.taskList ?? ''),
       openWork: this.ledger.balance(team.rootId, 'architect', 'commander', 'work') !== 0,
       openQuestion: this.ledger.hasCredit(team.rootId, 'architect', 'commander', 'question'),
       openTeamInteraction: teamEntries.some(entry => entry.balance !== 0),
@@ -613,6 +641,7 @@ export class Interactions {
     signal: AbortSignal,
   ): Promise<void> {
     if (content.trim() === '') throw new TeamError(`${kind} 需要正文内容。`, 'ARCH_BAD_CALL')
+    if (kind === 'work' || kind === 'supplement') this.assertActiveTaskList(team)
     const from: LedgerNode = 'architect'
     const to: LedgerNode = 'commander'
     const target = SessionId(this.member(team, 'commander').childId)
@@ -634,6 +663,23 @@ export class Interactions {
     await this.sendText(agent, target, `Team ${kind}\n\n${content}`, signal)
     await this.ledger.record(team.rootId, from, to, channel)
     if (kind === 'work') await this.setActiveTask(team.rootId, true)
+  }
+
+  private assertActiveTaskList(team: Team): void {
+    const content = team.root.taskList ?? ''
+    const rule = activeTaskRule(content)
+    if (rule === 'missing') {
+      throw new TeamError(
+        '任务清单中没有 active: true。请先调用 update_task_list，把当前要推进的任务标为 active: true。',
+        'ARCH_TASK_LIST_ACTIVE_REQUIRED',
+      )
+    }
+    if (rule === 'multiple') {
+      throw new TeamError(
+        `任务清单包含 ${String(activeTaskCount(content))} 个 active: true。请只保留一个当前推进中的任务后再安排工作。`,
+        'ARCH_TASK_LIST_MULTIPLE_ACTIVE',
+      )
+    }
   }
 
   private async finishArchitect(agent: Agent, team: Team): Promise<void> {

@@ -53,6 +53,7 @@ export interface StoredTerminalIntent {
 export interface TerminalAvailability {
   readonly teamReady: boolean
   readonly activeTask: boolean
+  readonly taskListActive: number
   readonly openWork: boolean
   readonly openQuestion: boolean
   readonly openTeamInteraction: boolean
@@ -107,7 +108,7 @@ export function terminalOptions(state: TerminalAvailability): TerminalOption[] {
     { kind: 'reply_user', description: '回答用户，本轮不需要团队继续处理。' },
     { kind: 'waiting_user', description: '向用户提出当前问题，并等待真实用户输入。' },
   ]
-  if (state.teamReady && !state.openWork && !state.openQuestion) {
+  if (state.teamReady && !state.openWork && !state.openQuestion && state.taskListActive === 1) {
     options.push({
       kind: 'start_work',
       description: '把本次工作交给指挥官。',
@@ -118,7 +119,7 @@ export function terminalOptions(state: TerminalAvailability): TerminalOption[] {
     if (state.openQuestion) {
       options.push({ kind: 'reply_commander', description: '回答指挥官当前等待的问题。' })
     } else {
-      if (state.openWork) {
+      if (state.openWork && state.taskListActive === 1) {
         options.push({ kind: 'supplement_work', description: '在当前团队工作中追加要求。' })
       }
       options.push({ kind: 'ask_commander', description: '向指挥官提出一个需要回答的问题。' })

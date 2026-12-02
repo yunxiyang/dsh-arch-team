@@ -4,7 +4,7 @@
 
 dsh-arch-team 是一个运行在 DeepSeek Harness 上的固定团队插件。
 
-用户在普通会话里只面对架构师。团队内部的指挥官、探索者、执行者、审查官和环境操作员对用户是黑盒。
+用户在普通会话里只面对架构师。团队内部的指挥官、探索者、执行者、审查官和操作员对用户是黑盒。
 
 ## 团队
 
@@ -14,7 +14,7 @@ dsh-arch-team 是一个运行在 DeepSeek Harness 上的固定团队插件。
     ├── 探索者
     ├── 执行者
     ├── 审查官
-    └── 环境操作员
+    └── 操作员
 ```
 
 固定职责：
@@ -24,7 +24,7 @@ dsh-arch-team 是一个运行在 DeepSeek Harness 上的固定团队插件。
 - 探索者：文档交付。
 - 执行者：代码与单元测试交付。
 - 审查官：功能测试与审查交付。
-- 环境操作员：部署、服务生命周期、运行环境检查和实际机器操作。
+- 操作员：部署、服务生命周期、运行环境检查和实际机器操作。
 
 专业成员之间不直接传工作。跨类型衔接先回到指挥官，由指挥官重新组织。
 
@@ -44,7 +44,7 @@ dsh-arch-team 是一个运行在 DeepSeek Harness 上的固定团队插件。
 
 新的 work 只要求当前没有开放的 work；`activeTask=true` 表示团队会话仍活动，不阻止开始下一项 work。指挥官向成员分派前，目标成员必须没有开放 task，也没有等待中的 question。
 
-`delegate` 的交付类型与成员固定对应：document 给探索者，code 给执行者，review 给审查官，operations 给环境操作员。混合交付拆成多次分派。成员收到与职责不符的任务时，用 `report_close(kind=failure)` 退回并说明正确承接角色；指挥官据此重新路由。
+`delegate` 的交付类型与成员固定对应：document 给探索者，code 给执行者，review 给审查官，operations 给操作员。混合交付拆成多次分派。成员收到与职责不符的任务时，用 `report_close(kind=failure)` 退回并说明正确承接角色；指挥官据此重新路由。
 
 架构师需要用户回答时，用 `waiting_user` 登记等待；下一次架构师 loop 启动时插件自动清除这个标记。
 
@@ -114,9 +114,10 @@ balance[A][B][channel] + balance[B][A][channel] = 0
 
 ```text
 activeTask
+taskList
 ```
 
-它只表示当前团队工作是否仍处于活动期。
+`activeTask` 只表示当前团队工作是否仍处于活动期。`taskList` 是架构师维护的自然语言状态板，只保存尚未完成或放弃的任务，每项写 `title`、`note`、`active`。
 
 架构师还可以登记 `waitingUser`，表示当前在等待用户输入。
 

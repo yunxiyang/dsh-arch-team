@@ -39,6 +39,7 @@ describe('architect terminal contract', () => {
     const idle = terminalOptions({
       teamReady: true,
       activeTask: false,
+      taskListActive: 1,
       openWork: false,
       openQuestion: false,
       openTeamInteraction: false,
@@ -49,6 +50,7 @@ describe('architect terminal contract', () => {
     const waitingForQuestion = terminalOptions({
       teamReady: true,
       activeTask: true,
+      taskListActive: 1,
       openWork: true,
       openQuestion: true,
       openTeamInteraction: true,
@@ -65,12 +67,24 @@ describe('architect terminal contract', () => {
     const waitingOnCommander = terminalOptions({
       teamReady: true,
       activeTask: true,
+      taskListActive: 1,
       openWork: true,
       openQuestion: false,
       openTeamInteraction: true,
       teamSettled: false,
     }).map(option => option.kind)
     expect(waitingOnCommander).toContain('wait_team')
+
+    const noActiveTask = terminalOptions({
+      teamReady: true,
+      activeTask: false,
+      taskListActive: 0,
+      openWork: false,
+      openQuestion: false,
+      openTeamInteraction: false,
+      teamSettled: true,
+    }).map(option => option.kind)
+    expect(noActiveTask).not.toContain('start_work')
   })
 
   it('accepts existing display without asking the model to repeat it', () => {
@@ -130,6 +144,7 @@ describe('architect terminal contract', () => {
       options: terminalOptions({
         teamReady: true,
         activeTask: false,
+        taskListActive: 0,
         openWork: false,
         openQuestion: false,
         openTeamInteraction: false,

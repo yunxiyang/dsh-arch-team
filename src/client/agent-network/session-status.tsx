@@ -5,13 +5,7 @@ import {
   IconUserOutlineRegular,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { useAgentNetworkLiveState } from './live-state.ts'
-
-type SessionStatus = 'working' | 'waiting-user' | 'idle'
-
-function statusOf(waitingUser: boolean, activeTask: boolean): SessionStatus {
-  if (waitingUser) return 'waiting-user'
-  return activeTask ? 'working' : 'idle'
-}
+import { sessionStatusOf, type SessionStatus } from './status.ts'
 
 function iconOf(status: SessionStatus): ReactNode {
   switch (status) {
@@ -35,7 +29,8 @@ function labelOf(status: SessionStatus): string {
 export function SessionStatusAction({ sessionId }: { sessionId?: string | undefined }): ReactNode {
   const live = useAgentNetworkLiveState(sessionId)
   if (live === null) return null
-  const status = statusOf(live.waitingUser, live.activeTask)
+  const running = Object.values(live.agents).some(agent => agent.running)
+  const status = sessionStatusOf(live.waitingUser, running)
   const label = labelOf(status)
   return (
     <span

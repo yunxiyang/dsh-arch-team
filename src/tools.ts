@@ -20,6 +20,14 @@ const terminalOutput = {
 const terminalRender = (_args: unknown, value: { display: string }) => [
   { type: 'text' as const, text: value.display || '已结束当前 turn。' },
 ]
+const taskListOutput = {
+  type: 'object',
+  additionalProperties: false,
+  properties: { content: text },
+} as const
+const taskListRender = (_args: unknown, value: { content: string }) => [
+  { type: 'text' as const, text: value.content || '任务列表为空。' },
+]
 
 export function installTeamTools(agent: Agent, role: Role, interactions: Interactions): () => void {
   const tools: ToolDefinition[] = []
@@ -40,6 +48,18 @@ export function installTeamTools(agent: Agent, role: Role, interactions: Interac
 
   if (role === 'architect') {
     tools.push(defineTool({
+      name: 'read_task_list',
+      description: '读取架构师当前维护的任务清单。清单只包含尚未完成或放弃的任务，内容是自然语言文本。',
+      parameters: {},
+      output: { schema: taskListOutput, render: taskListRender },
+      execute: (_args, exec) => interactions.readTaskList(exec),
+    }), defineTool({
+      name: 'update_task_list',
+      description: '用 content 整体替换当前任务清单。每项写 title、note、active；只保留当前还需要推进的任务，完成或放弃的立即删除。active: true 最多一个。',
+      parameters: { content: { ...text, required: true } },
+      output: { schema: taskListOutput, render: taskListRender },
+      execute: ({ content }, exec) => interactions.updateTaskList(exec, { content }),
+    }), defineTool({
       name: 'reply_user',
       description: '回复用户并结束当前 turn。content 是用户会看到的正文。用于本轮不需要继续等待团队或用户输入的情况。',
       parameters: { content: { ...text, required: true } },
@@ -60,14 +80,14 @@ export function installTeamTools(agent: Agent, role: Role, interactions: Interac
       execute: ({ display }, exec) => interactions.architectTool(exec, { kind: 'wait_team' }, display),
     }), defineTool({
       name: 'start_work',
-      description: '把一片新的团队工作交给指挥官并结束当前 turn。content 是指挥官收到的完整工作说明；display 是需要展示给用户的说明。',
+      description: '把一片新的团队工作交给指挥官并结束当前 turn。任务清单必须恰有一个 active: true。content 是指挥官收到的完整工作说明；display 是需要展示给用户的说明。',
       parameters: { content: { ...text, required: true }, display: text },
       output: { schema: terminalOutput, render: terminalRender },
       execute: ({ content, display }, exec) =>
         interactions.architectTool(exec, { kind: 'start_work', content }, display),
     }), defineTool({
       name: 'supplement_work',
-      description: '在当前开放工作内给指挥官追加要求并结束当前 turn。content 是完整的新增要求；display 是需要展示给用户的说明。',
+      description: '在当前开放工作内给指挥官追加要求并结束当前 turn。任务清单必须恰有一个 active: true。content 是完整的新增要求；display 是需要展示给用户的说明。',
       parameters: { content: { ...text, required: true }, display: text },
       output: { schema: terminalOutput, render: terminalRender },
       execute: ({ content, display }, exec) =>
