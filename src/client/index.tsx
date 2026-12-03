@@ -10,6 +10,10 @@ import type {} from '@deepseek-ai/dsh-client-ui-slots'
 import { AgentNetworkPanel } from './agent-network/card.tsx'
 import { SessionStatusAction } from './agent-network/session-status.tsx'
 import { AGENT_NETWORK_STYLE_ID, agentNetworkStyles } from './agent-network/style.ts'
+import {
+  parseCommanderReportText,
+  type CommanderReport,
+} from './agent-network/commander-report.ts'
 import { registerSubagentCompactCommand } from './subagent-compact.ts'
 import { TeamRecoveryAction } from './team-recovery.tsx'
 
@@ -27,9 +31,15 @@ interface TerminalDisplayData {
   readonly text: string
 }
 
+interface CommanderReportData extends CommanderReport {
+  readonly seq: number
+  readonly time: number
+}
+
 declare module '@deepseek-ai/dsh-client-ui-chat/client' {
   interface ChatNodeDataMap {
     'arch-team-display': TerminalDisplayData
+    'arch-team-commander-report': CommanderReportData
   }
 }
 
@@ -75,6 +85,13 @@ interface TerminalDisplayViewProps {
   t?: (key: string, params?: Record<string, unknown>) => string
 }
 
+interface CommanderReportViewProps {
+  node: {
+    data: CommanderReportData
+  }
+  t?: (key: string, params?: Record<string, unknown>) => string
+}
+
 export const name = 'arch-team-agent-network'
 
 export const inject = ['commandUi', 'sessions', 'slots', 'sidebarRightTabs', 'uiConversation']
@@ -94,9 +111,9 @@ interface ClientContext extends Context {
       options: { name: 'conversation.input.right'; id: string; order: number },
       component: (props: InputRightProps) => ReactNode,
     ): () => void
-    register(
+    register<Data>(
       options: { name: 'conversation.chat.node'; key: string },
-      component: (props: TerminalDisplayViewProps) => ReactNode,
+      component: (props: { node: { data: Data }; t?: (key: string, params?: Record<string, unknown>) => string }) => ReactNode,
     ): () => void
   }
 }
@@ -138,8 +155,8 @@ const terminalDisplayDefinition: ConversationNodeDefinition<TerminalDisplayState
   },
 }
 
-function TerminalDisplayView({ node, t }: TerminalDisplayViewProps) {
-  const labels = useMemo<MarkdownLabels>(() => ({
+function useMarkdownLabels(t?: (key: string, params?: Record<string, unknown>) => string): MarkdownLabels {
+  return useMemo<MarkdownLabels>(() => ({
     code: {
       copyLabel: t?.('copy') ?? '复制',
       copiedLabel: t?.('copied') ?? '已复制',
@@ -151,8 +168,71 @@ function TerminalDisplayView({ node, t }: TerminalDisplayViewProps) {
     },
     footnotes: t?.('markdown.footnotes') ?? '脚注',
   }), [t])
+}
+
+function TerminalDisplayView({ node, t }: TerminalDisplayViewProps) {
+  const labels = useMarkdownLabels(t)
   return (
     <div className="atnet-assistant-display" role="article">
+      <MarkdownText text={node.data.text} labels={labels} />
+    </div>
+  )
+}
+
+const commanderReportDefinition: ConversationNodeDefinition<CommanderReportData> = {
+  kind: 'arch-team-commander-report',
+  target: 'chat',
+  match: (event) => {
+    if (event.type !== 'user/message'
+      || (event as { surfaceOp?: unknown }).surfaceOp !== 'append'
+      || event.data.source.kind !== 'agent-message') return null
+    const content = event.data.content
+      .filter(block => block.type === 'text')
+      .map(block => block.text)
+      .join('')
+    return parseCommanderReportText(content) === null
+      ? null
+      : { id: String(event.data.id), role: 'start', exclusive: true }
+  },
+  start: (_context, match) => {
+    const event = match.event
+    if (event.type !== 'user/message') throw new Error('arch-team-commander-report start requires user/message')
+    const content = event.data.content
+      .filter(block => block.type === 'text')
+      .map(block => block.text)
+      .join('')
+    const report = parseCommanderReportText(content)
+    if (report === null) throw new Error('arch-team-commander-report start requires a team report header')
+    return {
+      seq: event.seq,
+      time: event.time,
+      ...report,
+    }
+  },
+  update: context => context.state,
+  buildViewNode: context => context.state === undefined ? null : {
+    key: context.key,
+    kind: 'arch-team-commander-report',
+    id: context.id,
+    target: 'chat',
+    anchorSeq: context.state.seq,
+    location: context.start?.location ?? { kind: 'unresolved' },
+    visibility: 'visible',
+    groupTree: context.start?.location.kind === 'step' && context.start.location.step.step === 1
+      ? 'exchange'
+      : 'input',
+    data: context.state,
+  },
+}
+
+function CommanderReportView({ node, t }: CommanderReportViewProps) {
+  const labels = useMarkdownLabels(t)
+  const title = node.data.kind === 'report-msg'
+    ? '指挥官中间报告'
+    : node.data.outcome === 'failure' ? '指挥官最终报告 · 未完成' : '指挥官最终报告'
+  return (
+    <div className="atnet-commander-report" role="article">
+      <div className="atnet-commander-report-title">{title}</div>
       <MarkdownText text={node.data.text} labels={labels} />
     </div>
   )
@@ -177,6 +257,10 @@ export function apply(raw: Context): void {
   const ctx = raw as ClientContext
   ctx.effect(installStyles, 'arch-team-agent-network: styles')
   ctx.effect(() => ctx.uiConversation.events.register(terminalDisplayDefinition), 'arch-team-terminal-display: node')
+  ctx.effect(
+    () => ctx.uiConversation.events.register(commanderReportDefinition),
+    'arch-team-commander-report: node',
+  )
   registerSubagentCompactCommand(ctx)
   ctx.effect(() => ctx.sidebarRightTabs.register({
     id: TAB_ID,
@@ -209,4 +293,8 @@ export function apply(raw: Context): void {
     { name: 'conversation.chat.node', key: 'arch-team-display' },
     TerminalDisplayView,
   )), 'arch-team-terminal-display: renderer')
+  ctx.effect(() => ctx.slots.inject('conversation.chat.node', () => ctx.slots.register(
+    { name: 'conversation.chat.node', key: 'arch-team-commander-report' },
+    CommanderReportView,
+  )), 'arch-team-commander-report: renderer')
 }

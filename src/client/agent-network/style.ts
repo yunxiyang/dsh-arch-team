@@ -9,6 +9,24 @@ export const agentNetworkStyles = String.raw`
   color: var(--dsw-alias-label-primary);
   overflow-wrap: anywhere;
 }
+.atnet-commander-report {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  margin: 12px 0;
+  padding: 14px 16px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  overflow-wrap: anywhere;
+}
+.atnet-commander-report-title {
+  margin-bottom: 8px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  font-weight: 600;
+}
 .atnet-recovery-button {
   display: grid;
   place-items: center;
