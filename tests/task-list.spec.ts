@@ -19,6 +19,16 @@ describe('architect task list', () => {
     expect(activeTaskRule('title: 后续任务\nactive: false')).toBe('missing')
   })
 
+  it('counts active markers inside a JSON-like text payload', () => {
+    const content = JSON.stringify([
+      { title: '当前任务', note: '正在推进', active: true },
+      { title: '后续任务', note: '待推进', active: false },
+    ])
+
+    expect(activeTaskCount(content)).toBe(1)
+    expect(activeTaskRule(content)).toBe('ok')
+  })
+
   it('rejects multiple active tasks at the update boundary', () => {
     const content = [
       'title: 任务一',

@@ -54,4 +54,15 @@ describe('team ledger', () => {
       .rejects.toThrow(/2 open interactions/)
     expect(current()).toBe(before)
   })
+
+  it('reports member tasks that still block the architect report close', async () => {
+    const { service } = ledgerFixture()
+    const root = SessionId('ledger-member-task')
+
+    await service.record(root, 'commander', 'executor', 'task')
+    expect(service.openTaskRoles(root)).toEqual(['executor'])
+
+    await service.record(root, 'executor', 'commander', 'task')
+    expect(service.openTaskRoles(root)).toEqual([])
+  })
 })

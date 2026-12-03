@@ -100,19 +100,13 @@
 
 ### 4.2 工具
 
-架构师与指挥官使用：
+架构师使用：
 
 ```text
-team_handoff
-```
-
-架构师允许的 kind：
-
-```text
-work
-supplement
-ask
-reply
+start_work
+supplement_work
+ask_commander
+reply_commander
 ```
 
 架构师专用的用户等待工具：
@@ -121,16 +115,15 @@ reply
 waiting_user
 ```
 
-指挥官允许的 kind：
+指挥官使用：
 
 ```text
-ask
-reply
-report
-blocked
+team_handoff(kind=ask | reply)
+report_msg
+report_close(kind=result | failure)
 ```
 
-工具参数只暴露当前调用角色允许的 kind。
+`report_msg` 可多次发送中间结果，不改变账本。`report_close` 每次 `work` 只调用一次，结清 architect↔commander 的 `work`；调用前所有 commander↔member `task` 必须已经结清。
 
 每个 `arch-team-*` role preset 都在自己的隔离作用域中挂载标准上下文生命周期：`compaction-basic`、`command-compact` 和 `tool-result-pruner`。模型路由继续继承架构师当前请求，不在角色 preset 中复制模型、`contextWindow` 或 `maxTokens`。
 
@@ -203,7 +196,7 @@ member_reply
 
 团队工具的 `content` 是对方实际收到的跨 Session 内容。
 
-成员需要分段交付时，各段使用 `report_msg` 发送，最后由一次 `report_close` 收口。指挥官需要把正文交给架构师时，把完整正文放进 `team_handoff.content`。
+成员需要分段交付时，各段使用 `report_msg` 发送，最后由一次 `report_close` 收口。指挥官需要把中间正文交给架构师时使用自己的 `report_msg`；最终交付使用 `report_close`，不要求重复前面的中间报告。
 
 普通 assistant 文本属于当前 Session 的过程输出，团队交付以工具参数 `content` 为准。
 

@@ -1,5 +1,5 @@
 import type { SessionId } from '@deepseek-ai/dsh-session'
-import { specialistRoles } from './schema.ts'
+import { specialistRoles, type SpecialistRole } from './schema.ts'
 import type { Ledger, LedgerChannel, LedgerEntry, LedgerNode } from './schema.ts'
 import type { StateStore } from './store.ts'
 
@@ -118,6 +118,17 @@ export class LedgerService {
   balance(rootId: SessionId, node: LedgerNode, peer: LedgerNode, channel: LedgerChannel): number {
     return this.entries(rootId).find(entry => entry.node === node && entry.peer === peer
       && entry.channel === channel)?.balance ?? 0
+  }
+
+  openTaskRoles(rootId: SessionId): SpecialistRole[] {
+    const specialists = new Set<string>(specialistRoles)
+    const roles = new Set<SpecialistRole>()
+    for (const entry of this.entries(rootId)) {
+      if (entry.channel !== 'task' || entry.balance === 0) continue
+      const role = entry.node === 'commander' ? entry.peer : entry.node
+      if (specialists.has(role)) roles.add(role as SpecialistRole)
+    }
+    return [...roles]
   }
 
   hasCredit(rootId: SessionId, node: LedgerNode, peer: LedgerNode, channel: LedgerChannel): boolean {

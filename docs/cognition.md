@@ -30,8 +30,11 @@ dsh-arch-team 是一个运行在 DeepSeek Harness 上的固定团队插件。
 
 ## 四类交互
 
-1. 架构师 → 指挥官：`team_handoff`
-2. 指挥官 → 架构师：`team_handoff`
+1. 架构师 → 指挥官：`start_work`、`supplement_work`、`ask_commander`、`reply_commander`
+2. 指挥官 → 架构师：
+   - `team_handoff(kind=ask | reply)`
+   - `report_msg`
+   - `report_close(kind=result | failure)`
 3. 指挥官 → 专业成员：`delegate`
 4. 专业成员 → 指挥官：
    - `ask_commander`
@@ -61,6 +64,8 @@ dsh-arch-team 是一个运行在 DeepSeek Harness 上的固定团队插件。
 
 失败和阻塞是正常事实，不伪装成成功。
 `report_close.content` 承载最终结论或收口信息，不要求重复之前的 `report_msg`。
+
+指挥官对架构师也使用同一组报告语义：`report_msg` 可多次发送中间结果，不改变 `work`；`report_close` 每次 `work` 只调用一次，结清 architect↔commander 的 `work`。`report_close` 前必须确认所有 commander↔member `task` 已结清。
 
 跨 Session 的团队交付以工具参数 `content` 为准。普通 assistant 文本属于当前 Session 的过程输出。
 

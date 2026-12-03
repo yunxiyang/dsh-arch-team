@@ -8,9 +8,8 @@ export const memberRoles = ['commander', ...specialistRoles] as const
 export const memberRoleSchema = z.enum(memberRoles)
 export type MemberRole = z.infer<typeof memberRoleSchema>
 
-export const handoffKinds = ['work', 'supplement', 'ask', 'reply', 'report', 'blocked'] as const
 export const architectHandoffKinds = ['work', 'supplement', 'ask', 'reply'] as const
-export const commanderHandoffKinds = ['ask', 'reply', 'report', 'blocked'] as const
+export const commanderHandoffKinds = ['ask', 'reply'] as const
 export const deliveryKinds = ['document', 'code', 'review', 'operations'] as const
 export type DeliveryKind = (typeof deliveryKinds)[number]
 export const deliveryOwners: Readonly<Record<DeliveryKind, SpecialistRole>> = {

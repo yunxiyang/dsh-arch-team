@@ -35,12 +35,33 @@ export function installTeamTools(agent: Agent, role: Role, interactions: Interac
   if (role === 'commander') {
     tools.push(defineTool({
       name: 'team_handoff',
-      description: '向架构师提问、回复、交付或说明阻塞。你与架构师运行在不同执行环境，content 是跨 Agent 交付的唯一载体，架构师无法读取成员文件或运行现场。交付正文放进 content；ask 发起问题，reply 回答开放问题，report 或 blocked 终结当前工作。',
+      description: '向架构师提问或回答它的问题。你与架构师运行在不同执行环境，content 是跨 Agent 交付的唯一载体，架构师无法读取成员文件或运行现场。ask 发起问题，reply 回答开放问题；中间报告使用 report_msg，最终交付使用 report_close。',
       parameters: { kind: { ...text, enum: commanderHandoffKinds, required: true },
         content: { ...text, required: true } },
       output: { schema: accepted, render: (_args, value) => json(value) },
       async execute(args, exec) {
         await interactions.handoff(exec, args)
+        return { accepted: true as const }
+      },
+    }), defineTool({
+      name: 'report_msg',
+      description: '向架构师发送一条中间报告。可以多次调用；每次发送后继续当前工作，不结束 architect↔commander 的 work，也不改变账本。最终交付使用 report_close。',
+      parameters: { content: { ...text, required: true } },
+      output: { schema: accepted, render: (_args, value) => json(value) },
+      async execute(args, exec) {
+        await interactions.reportArchitectMessage(exec, args)
+        return { accepted: true as const }
+      },
+    }), defineTool({
+      name: 'report_close',
+      description: '向架构师提交最终交付并结清当前 work。每次 work 只调用一次；result 表示完成，failure 表示无法完成。调用前所有成员 task 必须已经通过成员 report_close 结清。',
+      parameters: {
+        kind: { ...text, enum: ['result', 'failure'], required: true },
+        content: { ...text, required: true },
+      },
+      output: { schema: accepted, render: (_args, value) => json(value) },
+      async execute(args, exec) {
+        await interactions.reportArchitectClose(exec, args)
         return { accepted: true as const }
       },
     }))

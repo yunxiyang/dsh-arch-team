@@ -26,7 +26,7 @@ import type { TeamService } from './team.ts'
 import { activeTaskCount, activeTaskRule } from './task-list.ts'
 
 type Team = Awaited<ReturnType<TeamService['contextOf']>>
-type Handoff = 'work' | 'supplement' | 'ask' | 'reply' | 'report' | 'blocked'
+type Handoff = 'work' | 'supplement' | 'ask' | 'reply'
 
 export type ArchitectToolAction =
   | { readonly kind: 'reply_user'; readonly content: string }
@@ -107,7 +107,7 @@ export class Interactions {
     if (team.role !== 'commander') {
       throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
     }
-    if (!['ask', 'reply', 'report', 'blocked'].includes(input.kind)) {
+    if (!['ask', 'reply'].includes(input.kind)) {
       throw new TeamError(`commander cannot send ${input.kind}`, 'ARCH_ROLE_MISMATCH')
     }
     this.assertActive(team)
@@ -118,6 +118,40 @@ export class Interactions {
     await this.sendText(exec.agent, target, `Team ${input.kind}\n\n${input.content}`, exec.signal)
     await this.ledger.record(team.rootId, from, to, channel)
     return { accepted: true as const }
+  }
+
+  async reportArchitectMessage(exec: ToolRunContext, input: { content: string }): Promise<void> {
+    if (!exec.agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
+    const team = await this.teams.contextOf(exec.agent)
+    if (team.role !== 'commander') throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
+    this.assertActive(team)
+    this.assertOpenArchitectWork(team)
+    await this.sendText(exec.agent, SessionId(team.rootId), `Team report-msg\n\n${input.content}`, exec.signal)
+  }
+
+  async reportArchitectClose(
+    exec: ToolRunContext,
+    input: { kind: 'result' | 'failure'; content: string },
+  ): Promise<void> {
+    if (!exec.agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
+    const team = await this.teams.contextOf(exec.agent)
+    if (team.role !== 'commander') throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
+    this.assertActive(team)
+    this.assertOpenArchitectWork(team)
+    const openTasks = this.ledger.openTaskRoles(team.rootId)
+    if (openTasks.length > 0) {
+      throw new TeamError(
+        `report_close 被拒绝：${openTasks.join('、')} 还有未完成的成员 task。请等待成员 report_close 后再向架构师收口。`,
+        'ARCH_MEMBER_TASK_OPEN',
+      )
+    }
+    await this.sendText(
+      exec.agent,
+      SessionId(team.rootId),
+      `Team report-close (${input.kind})\n\n${input.content}`,
+      exec.signal,
+    )
+    await this.ledger.record(team.rootId, 'commander', 'architect', 'work')
   }
 
   async architectTool(
@@ -488,6 +522,12 @@ export class Interactions {
     }
   }
 
+  private assertOpenArchitectWork(team: Team): void {
+    if (!this.ledger.hasCredit(team.rootId, 'commander', 'architect', 'work')) {
+      throw new TeamError('当前没有开放的 work 可以交付。请等待架构师发起或补充工作。', 'ARCH_LEDGER_NO_DEBT')
+    }
+  }
+
   private assertNotStopping(rootId: SessionIdType, memberId: SessionIdType): void {
     if (this.isMemberStopping(rootId, memberId)) {
       throw new TeamError('当前分派正在停止，请等待停止操作完成。', 'ARCH_MEMBER_STOPPING')
@@ -740,13 +780,6 @@ export class Interactions {
       return 'work'
     }
     if (kind === 'supplement') throw new TeamError('supplement is delivered without ledger accounting', 'ARCH_BAD_CALL')
-    if (kind === 'report' || kind === 'blocked') {
-      if (role !== 'commander') throw new TeamError(`${role} cannot account ${kind}`, 'ARCH_ROLE_MISMATCH')
-      if (this.ledger.balance(rootId, from, to, 'work') <= 0) {
-        throw new TeamError('当前没有可以交付或阻塞的 work。请先等待架构师发起 work。', 'ARCH_LEDGER_NO_DEBT')
-      }
-      return 'work'
-    }
     if (kind === 'reply') {
       if (role === 'commander') {
         if (this.ledger.balance(rootId, from, to, 'question') <= 0) {
