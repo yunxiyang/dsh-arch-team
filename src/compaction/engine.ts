@@ -56,7 +56,7 @@ import {
   type SourceSegment,
 } from './source.ts'
 
-const PROMPT_VERSION = 'architect-positive-runtime-v1'
+const PROMPT_VERSION = 'architect-positive-runtime-v2'
 const SEGMENTATION_VERSION = 'char2-v2'
 const CHECKPOINT_OPEN = '<architect-memory>'
 const CHECKPOINT_CLOSE = '</architect-memory>'
@@ -663,7 +663,7 @@ export class ArchitectCompactionEngine extends BasicCompactionEngine {
       } else {
         const runId = store.beginRun({ attemptKey, segment, stage: 'summary' })
         windowIndex = store.windowIndexForRun(runId)
-        let reply: LlmReply & { provider: string; model: string }
+        let reply: LlmReply & { provider: string; model: string } | undefined
         try {
           reply = await this.llm(agent, summaryPrompt(segment), signal)
           const parsed = parseSummaryFacts(reply.rawOutput)
@@ -679,7 +679,7 @@ export class ArchitectCompactionEngine extends BasicCompactionEngine {
           usage = usageSum(usage, reply.usage)
           rawOutputs.push(reply.rawOutput)
         } catch (error) {
-          store.failRun(runId, error)
+          store.failRun(runId, error, reply)
           throw error
         }
       }
@@ -691,8 +691,9 @@ export class ArchitectCompactionEngine extends BasicCompactionEngine {
         this.dedupWindow,
       )
       const mergeRunId = store.beginRun({ attemptKey, segment, stage: 'merge' })
+      let reply: LlmReply & { provider: string; model: string } | undefined
       try {
-        const reply = await this.llm(agent, mergePrompt(history, withFactsRefs(facts)), signal)
+        reply = await this.llm(agent, mergePrompt(history, withFactsRefs(facts)), signal)
         const results = parseMergeResults(reply.rawOutput)
         validateMergeCoverage(results, facts, history)
         store.applyMergeResults(snapshot, mergeRunId, results, facts, history)
@@ -702,7 +703,7 @@ export class ArchitectCompactionEngine extends BasicCompactionEngine {
         usage = usageSum(usage, reply.usage)
         rawOutputs.push(reply.rawOutput)
       } catch (error) {
-        store.failRun(mergeRunId, error)
+        store.failRun(mergeRunId, error, reply)
         throw error
       }
     }

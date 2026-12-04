@@ -464,12 +464,25 @@ export class ArchitectMemoryStore {
     `).run(reply.rawOutput, reply.usage?.inputTokens ?? null, reply.usage?.outputTokens ?? null, now(), runId)
   }
 
-  failRun(runId: string, error: unknown, rawOutput?: string): void {
+  failRun(runId: string, error: unknown, reply?: {
+    readonly rawOutput: string
+    readonly usage?: {
+      readonly inputTokens: number
+      readonly outputTokens: number
+    }
+  }): void {
     this.db.prepare(`
       UPDATE compaction_run
-      SET status = 'failed', error = ?, raw_output = ?, updated_at = ?
+      SET status = 'failed', error = ?, raw_output = ?, input_tokens = ?, output_tokens = ?, updated_at = ?
       WHERE run_id = ?
-    `).run(error instanceof Error ? error.message : String(error), rawOutput ?? null, now(), runId)
+    `).run(
+      error instanceof Error ? error.message : String(error),
+      reply?.rawOutput ?? null,
+      reply?.usage?.inputTokens ?? null,
+      reply?.usage?.outputTokens ?? null,
+      now(),
+      runId,
+    )
   }
 
   recordSummaryEvents(

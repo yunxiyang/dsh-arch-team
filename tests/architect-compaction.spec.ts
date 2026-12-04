@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
 import { CompactionId, compactCheckpointSource } from '@deepseek-ai/dsh-compaction'
 import {
@@ -19,6 +20,7 @@ import {
   selectAutomaticCompactionEnd,
   type SourceEntry,
 } from '../src/compaction/source.ts'
+import { summaryPrompt } from '../src/compaction/prompts.ts'
 import { ArchitectMemoryStore } from '../src/compaction/store.ts'
 
 const roots: string[] = []
@@ -178,9 +180,72 @@ describe('architect source segmentation', () => {
     expect(selectAutomaticCompactionEnd(segmented[6]!.segments))
       .toBe(segmented[6]!.segments[4]!.endSeq)
   })
+
+  it('places the final output contract after the source material', () => {
+    const segment = {
+      index: 0,
+      entries: [{ ...source(1, 1, 10), text: '要我现在派下去盘吗？' }],
+      startSeq: SessionSeq(1),
+      endSeq: SessionSeq(1),
+      startTurn: 1,
+      endTurn: 1,
+      startStep: 1,
+      endStep: 1,
+      tokens: 10,
+    }
+
+    const prompt = summaryPrompt(segment)
+
+    expect(prompt).toContain('<source_material>')
+    expect(prompt).toContain('要我现在派下去盘吗？')
+    expect(prompt).toContain('</source_material>\n\n材料结束。')
+    expect(prompt.indexOf('现在提炼上面 source_material')).toBeGreaterThan(
+      prompt.indexOf('要我现在派下去盘吗？'),
+    )
+  })
 })
 
 describe('architect memory store', () => {
+  it('preserves the model reply when a stage fails', () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-architect-memory-failure-'))
+    roots.push(root)
+    const path = join(root, 'memory.sqlite')
+    const store = new ArchitectMemoryStore('session-failure', path)
+    const segment = {
+      index: 0,
+      entries: [],
+      startSeq: SessionSeq(1),
+      endSeq: SessionSeq(2),
+      startTurn: 1,
+      endTurn: 1,
+      startStep: 1,
+      endStep: 1,
+      tokens: 10,
+    }
+    const runId = store.beginRun({ attemptKey: 'attempt-failure', segment, stage: 'summary' })
+    store.failRun(runId, new Error('compaction response contains no JSON object'), {
+      rawOutput: '模型返回了普通文本',
+      usage: { inputTokens: 123, outputTokens: 45 },
+    })
+    store.close()
+
+    const db = new DatabaseSync(path)
+    const row = db.prepare(`
+      SELECT status, error, raw_output, input_tokens, output_tokens
+      FROM compaction_run
+      WHERE run_id = ?
+    `).get(runId)
+    db.close()
+
+    expect(row).toEqual({
+      status: 'failed',
+      error: 'compaction response contains no JSON object',
+      raw_output: '模型返回了普通文本',
+      input_tokens: 123,
+      output_tokens: 45,
+    })
+  })
+
   it('preserves snapshot membership through merge and activation', () => {
     const root = mkdtempSync(join(tmpdir(), 'dsh-architect-memory-'))
     roots.push(root)
