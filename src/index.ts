@@ -12,6 +12,7 @@ import { installRole, roleForPreset } from './roles.ts'
 import { Interactions } from './interactions.ts'
 import { installTeamTools } from './tools.ts'
 import { Supervisor } from './supervisor.ts'
+import { specialistRoles } from './state/schema.ts'
 import { filterIgnoredSettlements, hasBusinessInput, partitionWaitingInput } from './waiting-user.ts'
 
 export const name = 'arch-team'
@@ -144,7 +145,7 @@ export async function apply(ctx: Context): Promise<void> {
       const commander = rootState?.role === 'architect' ? rootState.team.members.commander : undefined
       if (commander) ignoredSettlementSenders.add(commander.childId)
     } else if (role === 'commander' && rootState?.role === 'architect') {
-      for (const memberRole of ['explorer', 'executor', 'reviewer', 'operator'] as const) {
+      for (const memberRole of specialistRoles) {
         const member = rootState.team.members[memberRole]
         if (member) ignoredSettlementSenders.add(member.childId)
       }

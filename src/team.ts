@@ -143,7 +143,6 @@ export class TeamService {
       for (const role of memberRoles) {
         const member = team.members[role]
         if (!member) {
-          if (role === 'operator') continue
           throw new Error(`Session ${root.id}: ready team is missing ${role}`)
         }
         await this.verifyMember(root, role, member, signal)

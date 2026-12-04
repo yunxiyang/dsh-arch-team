@@ -25,7 +25,7 @@
                 name: 'dsh-arch-team/architect-compaction'
                 config:
                   dedupWindow: 3
-                  retainTokens: 0
+                  retainRatio: 0.5
                   maxTokens: 16384
               - id: command-compact
                 name: '@deepseek-ai/dsh-command-compact'
@@ -90,6 +90,36 @@
             name: '@deepseek-ai/dsh-skill-filesystem'
           - id: tool-skill
             name: '@deepseek-ai/dsh-tool-skill'
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              toolResultPruner: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
+              - id: command-compact
+                name: '@deepseek-ai/dsh-command-compact'
+              - id: tool-result-pruner
+                name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
+                config:
+                  thresholdChars: 8192
+                  headChars: 4096
+                  tailChars: 1024
+    - id: arch-team-searcher
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: arch-team-searcher
+        name: "检索员"
+        plugins:
+          - id: tool-web
+            name: '@deepseek-ai/dsh-tool-web'
+            config:
+              search: false
+              fetch: true
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
           - id: compaction
             name: cordis:group
             group: true
@@ -201,7 +231,7 @@
       name: '@deepseek-ai/dsh-agent-preset'
       config:
         id: arch-team-operator
-        name: "环境操作员"
+        name: "操作员"
         plugins:
           - id: tool-bash
             name: '@deepseek-ai/dsh-tool-bash'

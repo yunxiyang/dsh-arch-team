@@ -181,6 +181,8 @@ function statsOf(values: UnknownRecord): Pick<AgentNetworkNode,
 }
 
 function rowLabelOf(row: UnknownRecord, projections: UnknownRecord): string {
+  const preset = textOf(projections.agentPreset)
+  if (preset?.startsWith('arch-team-') === true) return preset.slice('arch-team-'.length)
   const subagent = subagentOf(projections.subagent)
   return textOf(subagent?.label)
     ?? textOf(row.displayTitle)

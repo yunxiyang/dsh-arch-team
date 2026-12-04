@@ -8,6 +8,7 @@ const MEMBER_COMPACT_ROUTE = 'api/dsh-arch-team/member-compact'
 const ARCH_TEAM_MEMBER_PRESETS = new Set([
   'arch-team-commander',
   'arch-team-explorer',
+  'arch-team-searcher',
   'arch-team-executor',
   'arch-team-reviewer',
   'arch-team-operator',

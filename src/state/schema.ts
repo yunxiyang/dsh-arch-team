@@ -2,7 +2,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain'
 import { z } from 'zod'
 
-export const specialistRoles = ['explorer', 'executor', 'reviewer', 'operator'] as const
+export const specialistRoles = ['explorer', 'searcher', 'executor', 'reviewer', 'operator'] as const
 export type SpecialistRole = (typeof specialistRoles)[number]
 export const memberRoles = ['commander', ...specialistRoles] as const
 export const memberRoleSchema = z.enum(memberRoles)
@@ -10,10 +10,11 @@ export type MemberRole = z.infer<typeof memberRoleSchema>
 
 export const architectHandoffKinds = ['work', 'supplement', 'ask', 'reply'] as const
 export const commanderHandoffKinds = ['ask', 'reply'] as const
-export const deliveryKinds = ['document', 'code', 'review', 'operations'] as const
+export const deliveryKinds = ['document', 'research', 'code', 'review', 'operations'] as const
 export type DeliveryKind = (typeof deliveryKinds)[number]
 export const deliveryOwners: Readonly<Record<DeliveryKind, SpecialistRole>> = {
   document: 'explorer',
+  research: 'searcher',
   code: 'executor',
   review: 'reviewer',
   operations: 'operator',
@@ -64,7 +65,7 @@ export const snapshotSchema = z.union([
     }
     if (state.team.state === 'ready') {
       for (const role of memberRoles) {
-        if (role !== 'operator' && state.team.members[role] === undefined) {
+        if (state.team.members[role] === undefined) {
           context.addIssue({ code: 'custom', path: ['team', 'members', role], message: `Missing fixed team member ${role}` })
         }
       }

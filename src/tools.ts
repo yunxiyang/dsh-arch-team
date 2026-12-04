@@ -146,7 +146,7 @@ export function installTeamTools(agent: Agent, role: Role, interactions: Interac
   if (role === 'commander') {
     tools.push(defineTool({
       name: 'delegate',
-      description: '把一片工作分派给一个专业成员。document 表示文档工作并交给 explorer，code 交给 executor，review 交给 reviewer，operations 交给 operator；混合交付拆成多次分派。work 写清目标、范围、依据和约束。成员可以读写或操作自己环境里的文件，但成员结果必须通过 report_msg / report_close 的消息正文交回；文件路径不能替代信息。目标成员没有开放 task、没有等待中的 question 时才分派。',
+      description: '把一片工作分派给一个专业成员。document 表示文档工作并交给 explorer，research 表示基于给定 URL 分析网页资料并交给 searcher，code 交给 executor，review 交给 reviewer，operations 交给 operator；混合交付拆成多次分派。research 的 work 必须列出完整公开 URL、待回答问题、分析范围和期望结论，searcher 不负责搜索或发现来源。work 写清目标、范围、依据和约束。成员结果必须通过 report_msg / report_close 的消息正文交回；文件路径不能替代信息。目标成员没有开放 task、没有等待中的 question 时才分派。',
       parameters: { target: { ...text, enum: specialistRoles, required: true },
         delivery: { ...text, enum: deliveryKinds, required: true }, work: { ...text, required: true } },
       output: { schema: { type: 'object', additionalProperties: false, properties: { accepted: { type: 'boolean' }, target: text } },
