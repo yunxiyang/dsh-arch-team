@@ -143,6 +143,7 @@ export function recoveryPrompt(input: {
   const existing = input.existingDisplay.trim() === ''
     ? '最后一个 turn 没有用户可见的 assistant 文本。'
     : '最后一个 turn 已有用户可见的 assistant 文本，位于当前上下文末尾附近。'
+  const allowedKinds = input.options.map(option => option.kind)
   const choices = input.options.map(option => `- ${option.kind}: ${option.description}`).join('\n')
   return [
     '这是插件注入的一次结构化判定请求，不是用户的新指令。',
@@ -153,6 +154,7 @@ export function recoveryPrompt(input: {
     '',
     '当前可选择的终止目的：',
     choices,
+    `kind 只能选择以下值之一：${allowedKinds.join(' | ')}。`,
     '',
     '用户可见信息的判定：',
     '- 先检查最后一个 turn 中最后一条用户可见的 assistant 文本。',
@@ -168,7 +170,7 @@ export function recoveryPrompt(input: {
     '',
     '输出结构：',
     JSON.stringify({
-      kind: 'reply_user | waiting_user | wait_team | start_work | supplement_work | ask_commander | reply_commander | team_finish | team_stop | unknown',
+      kind: allowedKinds.join(' | '),
       display: { source: 'existing | supplement | none', supplement: 'string | null' },
       actionSupplement: 'string | null',
       reason: 'string | null',

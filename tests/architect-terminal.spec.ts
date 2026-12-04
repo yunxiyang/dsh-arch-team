@@ -155,6 +155,26 @@ describe('architect terminal contract', () => {
     expect(prompt).toContain('位于当前上下文末尾附近')
   })
 
+  it('lists only terminal intents available in the current state', () => {
+    const prompt = recoveryPrompt({
+      turn: 9,
+      existingDisplay: '我已经回答了指挥官的问题。',
+      options: terminalOptions({
+        teamReady: true,
+        activeTask: true,
+        taskListActive: 1,
+        openWork: true,
+        openQuestion: true,
+        openTeamInteraction: true,
+        teamSettled: false,
+      }),
+    })
+
+    expect(prompt).toContain('reply_commander')
+    expect(prompt).not.toContain('wait_team')
+    expect(prompt).not.toContain('start_work')
+  })
+
   it('merges only an action increment for team delivery', () => {
     expect(actionContent(decision({ actionSupplement: '部署后检查 /api/health。' }), '完成部署。'))
       .toBe('完成部署。\n\n部署后检查 /api/health。')
