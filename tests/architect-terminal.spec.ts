@@ -1,5 +1,9 @@
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { createAssistantMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
+import {
+  ReasoningEffortId,
+  createAssistantMessage,
+  createUserMessage,
+} from '@deepseek-ai/dsh-llm'
 import { Session, SessionId } from '@deepseek-ai/dsh-session'
 import { describe, expect, it } from 'vitest'
 import {
@@ -8,6 +12,7 @@ import {
   parseRecoveryDecision,
   recordTerminalIntent,
   recoveryPrompt,
+  terminalRecoveryRequest,
   terminalIntentFor,
   terminalOptions,
   type ArchitectRecoveryDecision,
@@ -182,6 +187,55 @@ describe('architect terminal contract', () => {
     expect(actionContent(decision({
       display: { source: 'supplement', supplement: '部署后检查 /api/health。' },
     }), '完成部署。')).toBe('完成部署。\n\n部署后检查 /api/health。')
+  })
+
+  it('reuses the normal request envelope for terminal recovery', () => {
+    const headerTool = {
+      name: 'reply_user',
+      description: 'reply to the user',
+      parameters: { type: 'object' as const, properties: {} },
+    }
+    const prior = createUserMessage({
+      content: [{ type: 'text', text: 'existing context' }],
+      source: { kind: 'user' },
+    })
+    const recovery = createUserMessage({
+      content: [{ type: 'text', text: 'recover terminal intent' }],
+      source: {
+        kind: 'arch-team-terminal-recovery',
+        form: 'notice',
+        summary: 'terminal recovery',
+      },
+    })
+    const request = terminalRecoveryRequest({
+      header: {
+        config: {
+          provider: 'gpt',
+          model: 'gpt-test',
+          reasoningEffort: ReasoningEffortId('high'),
+          maxTokens: 128_000,
+        },
+        tools: [headerTool],
+      },
+      messages: [prior],
+      toolHistory: { tools: [headerTool], updates: [] },
+      recovery,
+      sessionId: SessionId('terminal-request'),
+      signal: new AbortController().signal,
+    })
+
+    expect(request).toMatchObject({
+      provider: 'gpt',
+      model: 'gpt-test',
+      reasoningEffort: ReasoningEffortId('high'),
+      maxTokens: 128_000,
+      tools: [headerTool],
+      toolHistory: { tools: [headerTool], updates: [] },
+      messages: [prior, recovery],
+      sessionId: SessionId('terminal-request'),
+    })
+    expect(request).not.toHaveProperty('temperature')
+    expect(request).not.toHaveProperty('purpose')
   })
 
   it('records one terminal intent per turn and appends a non-model display after turn end', () => {

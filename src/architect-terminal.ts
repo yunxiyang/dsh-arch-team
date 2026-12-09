@@ -1,6 +1,16 @@
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import {
+  createUserMessage,
+  type GenerateOptions,
+  type RequestMessage,
+  type ToolHistory,
+} from '@deepseek-ai/dsh-llm'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { appendPluginRecord, pluginRecordOf } from '@deepseek-ai/dsh-session'
+import {
+  appendPluginRecord,
+  pluginRecordOf,
+  type EpochHeader,
+  type Session,
+} from '@deepseek-ai/dsh-session'
 import { z } from 'zod'
 
 export const architectTerminalKinds = [
@@ -343,6 +353,27 @@ export function recoveryMessage(input: {
       summary: `Architect turn ${input.turn} ended without a terminal intent`,
     },
   })
+}
+
+export function terminalRecoveryRequest(input: {
+  readonly header: EpochHeader | undefined
+  readonly messages: readonly RequestMessage[]
+  readonly toolHistory: ToolHistory
+  readonly recovery: RequestMessage
+  readonly sessionId: Session['id']
+  readonly signal: AbortSignal
+}): GenerateOptions {
+  if (input.header === undefined) {
+    throw new Error(`Session ${input.sessionId}: terminal recovery has no request header`)
+  }
+  return {
+    ...input.header.config,
+    messages: [...input.messages, input.recovery],
+    toolHistory: input.toolHistory,
+    ...input.header.tools === undefined ? {} : { tools: input.header.tools },
+    sessionId: input.sessionId,
+    signal: input.signal,
+  }
 }
 
 function joinIncrements(existing: string, ...increments: readonly (string | null)[]): string {

@@ -11,6 +11,7 @@ import {
   parseRecoveryDecision,
   recordTerminalIntent,
   recoveryMessage,
+  terminalRecoveryRequest,
   terminalIntentFor,
   terminalOptions,
   visibleDisplay,
@@ -617,23 +618,16 @@ export class Interactions {
     options: ReturnType<typeof terminalOptions>,
     signal: AbortSignal,
   ): Promise<string> {
-    const route = agent.session.requestHeader()?.config
-    const selected = agent.model.current()
-    const provider = route?.provider ?? selected?.provider
-    const model = route?.model ?? selected?.model
-    if (!provider || !model) throw new Error(`Session ${agent.id}: terminal recovery has no model route`)
     const assembler = new BlockAssembler()
-    for await (const chunk of this.ctx.llm.stream({
-      ...route,
-      provider,
-      model,
-      messages: [...agent.session.deriveMessages(), recoveryMessage({ turn, existingDisplay, options })],
-      maxTokens: Math.min(route?.maxTokens ?? 4096, 4096),
-      temperature: 0,
+    const request = terminalRecoveryRequest({
+      header: agent.session.requestHeader(),
+      messages: agent.session.deriveMessages(),
+      toolHistory: agent.session.toolHistory(),
+      recovery: recoveryMessage({ turn, existingDisplay, options }),
       sessionId: agent.id,
-      purpose: 'arch-team-terminal-recovery',
       signal,
-    })) {
+    })
+    for await (const chunk of this.ctx.llm.stream(request)) {
       signal.throwIfAborted()
       assembler.push(chunk)
     }
