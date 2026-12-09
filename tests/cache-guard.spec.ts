@@ -33,7 +33,10 @@ function fixture(input: {
   const ask = vi.fn(async () => ({
     answers: [{ id: 'architect-cache-prefix', selected: [input.choose] }],
   }))
-  const compactNow = vi.fn(async () => null)
+  const execute = vi.fn(async () => ({
+    commandId: 'architect-cache-compact',
+    result: { kind: 'success' as const, text: 'Compacted' },
+  }))
   const send = vi.fn()
   const systemEvent = {
     type: 'system/message' as const,
@@ -82,7 +85,6 @@ function fixture(input: {
           tools: currentTools,
         }),
       },
-      get: (name: string) => name === 'compaction' ? { compactNow } : undefined,
     },
     whenIdle: async () => undefined,
     send,
@@ -91,11 +93,12 @@ function fixture(input: {
   const ctx = {
     userQuestions,
     agents: { turnBoundaryOf: () => ({ lastTurn: 1 }) },
+    get: (name: string) => name === 'commands' ? { execute } : undefined,
   } as unknown as Context
   const guard = new CacheGuard(ctx)
   const decision: PreStepDecision = { kind: 'enter', messages: [message] }
 
-  return { agent, ask, compactNow, send, guard, decision, message, session, systemEvent, toolHistory }
+  return { agent, ask, execute, send, guard, decision, message, session, systemEvent, toolHistory }
 }
 
 describe('architect cache guard', () => {
@@ -141,6 +144,25 @@ describe('architect cache guard', () => {
     }))
   })
 
+  it('does not ask when tool schemas differ only by order', async () => {
+    const f = fixture({
+      choose: '直接继续',
+      baselineTools: [tool('reply_user'), tool('delegate')],
+      currentTools: [tool('delegate'), tool('reply_user')],
+    })
+
+    await expect(f.guard.guard({
+      agent: f.agent,
+      role: 'architect',
+      step: 1,
+      messages: [f.message],
+      selection,
+      decision: f.decision,
+      signal: new AbortController().signal,
+    })).resolves.toBe(f.decision)
+    expect(f.ask).not.toHaveBeenCalled()
+  })
+
   it('rejects the current admission and requeues input after compaction', async () => {
     const f = fixture({
       choose: '先压缩',
@@ -157,7 +179,12 @@ describe('architect cache guard', () => {
       decision: f.decision,
       signal: new AbortController().signal,
     })).resolves.toEqual({ kind: 'reject' })
-    await vi.waitFor(() => expect(f.compactNow).toHaveBeenCalledOnce())
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledWith(
+      f.agent,
+      '/compact',
+      [],
+      expect.any(AbortSignal),
+    ))
     await vi.waitFor(() => expect(f.send).toHaveBeenCalledWith(f.message, 'next-turn', true))
   })
 })

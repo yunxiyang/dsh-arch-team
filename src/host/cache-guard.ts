@@ -31,6 +31,22 @@ interface GuardInput {
   readonly signal: AbortSignal
 }
 
+interface CommandExecution {
+  readonly result: {
+    readonly kind: 'success' | 'error'
+    readonly text?: string
+  }
+}
+
+interface CommandExecutor {
+  execute(
+    agent: Agent,
+    line: string,
+    attachments: readonly unknown[],
+    signal: AbortSignal,
+  ): Promise<CommandExecution | undefined>
+}
+
 function stableJson(value: unknown): string {
   const serialized = JSON.stringify(value)
   if (serialized === undefined) throw new Error('cache fingerprint value is not JSON-serializable')
@@ -39,6 +55,10 @@ function stableJson(value: unknown): string {
 
 function hashOf(value: unknown): string {
   return createHash('sha256').update(stableJson(value)).digest('hex')
+}
+
+function orderedTools<T extends { readonly name: string }>(tools: readonly T[]): T[] {
+  return [...tools].sort((left, right) => left.name.localeCompare(right.name))
 }
 
 function textOfSystemEvent(event: ReturnType<Agent['session']['eventAt']>): string | undefined {
@@ -87,7 +107,7 @@ function sessionFingerprint(agent: Agent): Fingerprint | undefined {
       maxTokens: header.config.maxTokens,
     },
     system: latestSystemText(agent),
-    tools: header.tools ?? [],
+    tools: orderedTools(header.tools ?? []),
     toolHistory: agent.session.toolHistory(),
   })
 }
@@ -174,7 +194,7 @@ export class CacheGuard {
           maxTokens: agent.session.requestHeader()?.config.maxTokens,
         },
         system: renderPrompt(assembly),
-        tools: agent.ctx.tools.schemas(agent, toolSet),
+        tools: orderedTools(agent.ctx.tools.schemas(agent, toolSet)),
         toolHistory: agent.session.toolHistory(),
       })
     } finally {
@@ -186,11 +206,22 @@ export class CacheGuard {
     void (async () => {
       try {
         await agent.whenIdle()
-        const compaction = agent.ctx.get('compaction')
-        if (compaction === undefined) {
-          throw new Error('架构师当前没有可用的 compaction service')
+        const commands = this.ctx.get('commands') as CommandExecutor | undefined
+        if (commands === undefined) {
+          throw new Error('架构师当前没有可用的命令服务')
         }
-        await compaction.compactNow(agent, new AbortController().signal)
+        const execution = await commands.execute(
+          agent,
+          '/compact',
+          [],
+          new AbortController().signal,
+        )
+        if (execution === undefined) {
+          throw new Error('架构师当前没有可执行的 /compact 命令')
+        }
+        if (execution.result.kind === 'error') {
+          throw new Error(execution.result.text ?? '/compact 失败')
+        }
         this.requeue(agent, messages)
       } catch (error) {
         const text = error instanceof Error ? error.message : String(error)

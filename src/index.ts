@@ -20,7 +20,7 @@ import { filterIgnoredSettlements, hasBusinessInput, partitionWaitingInput } fro
 import { claimDeferredTeamModel, syncTeamMemberModel } from './team-model.ts'
 
 export const name = 'arch-team'
-export const inject = ['agents', 'agentPresets', 'agentTeams', 'llm', 'sessionPersistence', 'sessionProjections', 'sessionQuery', 'sessions', 'storageDomain', 'subagents', 'systemPrompt', 'tools', 'userQuestions', 'workspaceRegistry']
+export const inject = ['agents', 'agentPresets', 'agentTeams', 'commands', 'llm', 'sessionPersistence', 'sessionProjections', 'sessionQuery', 'sessions', 'storageDomain', 'subagents', 'systemPrompt', 'tools', 'userQuestions', 'workspaceRegistry']
 
 export async function apply(ctx: Context): Promise<void> {
   const store = await StateStore.open(ctx)
