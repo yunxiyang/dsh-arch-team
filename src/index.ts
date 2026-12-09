@@ -3,6 +3,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-loop'
 import type {} from '@deepseek-ai/dsh-workspace'
 import { SessionId } from '@deepseek-ai/dsh-session'
+import { CacheGuard } from './host/cache-guard.ts'
 import { watchLedgerState } from './host/ledger-state.ts'
 import { replayContextProjectionDefinition } from './host/replay-context.ts'
 import { watchSubagentCompact } from './host/subagent-compact.ts'
@@ -19,7 +20,7 @@ import { filterIgnoredSettlements, hasBusinessInput, partitionWaitingInput } fro
 import { claimDeferredTeamModel, syncTeamMemberModel } from './team-model.ts'
 
 export const name = 'arch-team'
-export const inject = ['agents', 'agentPresets', 'agentTeams', 'llm', 'sessionPersistence', 'sessionProjections', 'sessionQuery', 'sessions', 'storageDomain', 'subagents', 'systemPrompt', 'tools', 'workspaceRegistry']
+export const inject = ['agents', 'agentPresets', 'agentTeams', 'llm', 'sessionPersistence', 'sessionProjections', 'sessionQuery', 'sessions', 'storageDomain', 'subagents', 'systemPrompt', 'tools', 'userQuestions', 'workspaceRegistry']
 
 export async function apply(ctx: Context): Promise<void> {
   const store = await StateStore.open(ctx)
@@ -39,6 +40,7 @@ export async function apply(ctx: Context): Promise<void> {
   )
   const interactions = new Interactions(ctx, store, team, ledger, rootId => supervisor.stopTeam(rootId))
   interactionsRef.current = interactions
+  const cacheGuard = new CacheGuard(ctx)
   watchLedgerState(ctx, store, ledger, sessionId => supervisor.forceReset(SessionId(sessionId)))
   supervisor.start()
   const disposers = new Map<Agent, () => void>()
@@ -136,10 +138,10 @@ export async function apply(ctx: Context): Promise<void> {
         if (commander !== undefined) claimDeferredTeamModel(agent, commander)
       }
     }
+    const modelSelection = agent.model.current()
     if (messages.length > 0) ctx.logger.info(`arch-team pre-step: Session ${agent.id}, declared=${String(declaredPreset(agent))}, composed=${String(ctx.agentPresets.composedPreset(agent.ctx))}, role=${String(role)}, installed=${String(disposers.has(agent))}, tools=${ctx.tools.definitions(agent).map(tool => tool.name).filter(name => name.startsWith('team_')).join(',')}`)
     if (role) assertConfigured(agent, role)
     if (role) {
-      const modelSelection = agent.model.current()
       if (modelSelection === undefined) throw new Error(`Session ${agent.id}: role ${role} has no model selection`)
       const resolved = await ctx.tools.resolve({ agent, modelSelection, signal })
       const toolSetNames = [...resolved.view(agent).keys()]
@@ -201,7 +203,17 @@ export async function apply(ctx: Context): Promise<void> {
     if (partition.ignored.length > 0 && !hasBusinessInput(filtered)) {
       return { ...decision, messages: [] }
     }
-    return filtered.length === decision.messages.length ? decision : { ...decision, messages: filtered }
+    const nextDecision = filtered.length === decision.messages.length ? decision : { ...decision, messages: filtered }
+    if (modelSelection === undefined) return nextDecision
+    return cacheGuard.guard({
+      agent,
+      role,
+      step,
+      messages,
+      selection: modelSelection,
+      decision: nextDecision,
+      signal,
+    })
   })
   ctx.on('agent/turn-stopping', async ({ agent, turn, signal }) => {
     const role = roleForPreset(declaredPreset(agent))

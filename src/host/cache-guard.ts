@@ -1,0 +1,212 @@
+import { createHash } from 'node:crypto'
+import type { Context } from '@deepseek-ai/cordis'
+import type { Agent, ModelSelection, PreStepDecision } from '@deepseek-ai/dsh-agent'
+import type {} from '@deepseek-ai/dsh-compaction'
+import { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
+import type { UserMessage } from '@deepseek-ai/dsh-session'
+import type {} from '@deepseek-ai/dsh-tools'
+import type {} from '@deepseek-ai/dsh-user-questions'
+import { appendUserDisplay } from '../architect-terminal.ts'
+import type { Role } from '../roles.ts'
+
+const ASK_ID = 'architect-cache-prefix'
+const ASK_LABEL_COMPACT = '先压缩'
+const ASK_LABEL_CONTINUE = '直接继续'
+
+interface Fingerprint {
+  readonly hash: string
+  readonly config: string
+  readonly system: string
+  readonly tools: string
+  readonly toolHistory: string
+}
+
+interface GuardInput {
+  readonly agent: Agent
+  readonly role: Role | undefined
+  readonly step: number
+  readonly messages: readonly UserMessage[]
+  readonly selection: Readonly<ModelSelection>
+  readonly decision: PreStepDecision
+  readonly signal: AbortSignal
+}
+
+function stableJson(value: unknown): string {
+  const serialized = JSON.stringify(value)
+  if (serialized === undefined) throw new Error('cache fingerprint value is not JSON-serializable')
+  return serialized
+}
+
+function hashOf(value: unknown): string {
+  return createHash('sha256').update(stableJson(value)).digest('hex')
+}
+
+function textOfSystemEvent(event: ReturnType<Agent['session']['eventAt']>): string | undefined {
+  if (event?.type !== 'system/message') return undefined
+  return event.data.message.content
+    .filter(block => block.type === 'text')
+    .map(block => block.text)
+    .join('')
+}
+
+function latestSystemText(agent: Agent): string {
+  const events = agent.session.surface.nodes.toReversed()
+  for (const seq of events) {
+    const text = textOfSystemEvent(agent.session.eventAt(seq))
+    if (text !== undefined) return text
+  }
+  return ''
+}
+
+function fingerprintOf(input: {
+  readonly config: unknown
+  readonly system: string
+  readonly tools: unknown
+  readonly toolHistory: unknown
+}): Fingerprint {
+  const config = stableJson(input.config)
+  const tools = stableJson(input.tools)
+  const toolHistory = stableJson(input.toolHistory)
+  return {
+    hash: hashOf({ config, system: input.system, tools, toolHistory }),
+    config,
+    system: input.system,
+    tools,
+    toolHistory,
+  }
+}
+
+function sessionFingerprint(agent: Agent): Fingerprint | undefined {
+  const header = agent.session.requestHeader()
+  if (header === undefined) return undefined
+  return fingerprintOf({
+    config: {
+      provider: header.config.provider,
+      model: header.config.model,
+      reasoningEffort: header.config.reasoningEffort,
+      maxTokens: header.config.maxTokens,
+    },
+    system: latestSystemText(agent),
+    tools: header.tools ?? [],
+    toolHistory: agent.session.toolHistory(),
+  })
+}
+
+function changeReasons(previous: Fingerprint, current: Fingerprint): string[] {
+  const reasons: string[] = []
+  if (previous.config !== current.config) reasons.push('模型或推理配置')
+  if (previous.system !== current.system) reasons.push('架构师提示词')
+  if (previous.tools !== current.tools) reasons.push('工具定义')
+  if (previous.toolHistory !== current.toolHistory) reasons.push('工具历史')
+  return reasons
+}
+
+export class CacheGuard {
+  private readonly baselines = new WeakMap<Agent, Fingerprint>()
+
+  constructor(private readonly ctx: Context) {}
+
+  async guard(input: GuardInput): Promise<PreStepDecision> {
+    if (input.role !== 'architect'
+      || input.step !== 1
+      || input.decision.kind !== 'enter') {
+      return input.decision
+    }
+
+    const current = await this.currentFingerprint(input.agent, input.selection, input.signal)
+    const previous = this.baselines.get(input.agent) ?? sessionFingerprint(input.agent)
+    if (previous === undefined) {
+      this.baselines.set(input.agent, current)
+      return input.decision
+    }
+    if (previous.hash === current.hash) return input.decision
+
+    const reasons = changeReasons(previous, current)
+    const answer = await this.ctx.userQuestions.ask({
+      agent: input.agent,
+      signal: input.signal,
+      questions: [{
+        id: ASK_ID,
+        header: '缓存可能失效',
+        question: `架构师的请求前缀发生变化（${reasons.join('、')}），现有缓存可能无法复用。是否先压缩当前上下文？`,
+        options: [
+          {
+            label: ASK_LABEL_COMPACT,
+            description: '先压缩架构师上下文，压缩成功后再开始本次 turn。',
+          },
+          {
+            label: ASK_LABEL_CONTINUE,
+            description: '跳过压缩，直接开始本次 turn。',
+          },
+        ],
+      }],
+    })
+    const selected = answer.answers.find(item => item.id === ASK_ID)?.selected[0]
+    if (selected !== ASK_LABEL_COMPACT && selected !== ASK_LABEL_CONTINUE) {
+      throw new Error(`缓存前缀选择无效：${String(selected)}`)
+    }
+
+    this.baselines.set(input.agent, current)
+    if (selected === ASK_LABEL_CONTINUE) return input.decision
+
+    this.deferCompaction(input.agent, input.messages)
+    return { kind: 'reject' }
+  }
+
+  private async currentFingerprint(
+    agent: Agent,
+    selection: Readonly<ModelSelection>,
+    signal: AbortSignal,
+  ): Promise<Fingerprint> {
+    const toolSet = await agent.ctx.tools.resolve({ agent, modelSelection: selection, signal })
+    try {
+      const assembly = await agent.ctx.systemPrompt.assemble({
+        agent,
+        modelSelection: selection,
+        toolSet,
+        signal,
+      })
+      return fingerprintOf({
+        config: {
+          provider: selection.provider,
+          model: selection.model,
+          reasoningEffort: selection.reasoningEffort,
+          maxTokens: agent.session.requestHeader()?.config.maxTokens,
+        },
+        system: renderPrompt(assembly),
+        tools: agent.ctx.tools.schemas(agent, toolSet),
+        toolHistory: agent.session.toolHistory(),
+      })
+    } finally {
+      toolSet.dispose()
+    }
+  }
+
+  private deferCompaction(agent: Agent, messages: readonly UserMessage[]): void {
+    void (async () => {
+      try {
+        await agent.whenIdle()
+        const compaction = agent.ctx.get('compaction')
+        if (compaction === undefined) {
+          throw new Error('架构师当前没有可用的 compaction service')
+        }
+        await compaction.compactNow(agent, new AbortController().signal)
+        this.requeue(agent, messages)
+      } catch (error) {
+        const text = error instanceof Error ? error.message : String(error)
+        appendUserDisplay(
+          agent,
+          this.ctx.agents.turnBoundaryOf(agent.session).lastTurn,
+          `缓存前缀压缩失败：${text}`,
+        )
+      }
+    })()
+  }
+
+  private requeue(agent: Agent, messages: readonly UserMessage[]): void {
+    const [first, ...rest] = messages
+    if (first === undefined) return
+    agent.send(first, 'next-turn', true)
+    for (const message of rest) agent.send(message, 'next-turn', false)
+  }
+}
