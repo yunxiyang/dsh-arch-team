@@ -177,6 +177,89 @@ export const agentNetworkStyles = String.raw`
   font-size: 11px;
   line-height: 1.4;
 }
+.cm-model-row,
+.cm-model-list-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.cm-model-row {
+  flex-wrap: wrap;
+  margin: -2px 0 10px;
+}
+.cm-model-caption,
+.cm-model-list-title > span {
+  flex: none;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+}
+.cm-model-current,
+.cm-model-list-title > button {
+  min-width: 0;
+  padding: 3px 7px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 6px;
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.cm-model-current {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cm-model-current:disabled,
+.cm-model-option:disabled {
+  opacity: .55;
+  cursor: default;
+}
+.cm-model-current:hover:not(:disabled),
+.cm-model-list-title > button:hover,
+.cm-model-option:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+.cm-model-list {
+  max-height: 210px;
+  margin: -2px 0 10px;
+  overflow: auto;
+  padding: 6px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-1);
+}
+.cm-model-list-title {
+  justify-content: space-between;
+  margin-bottom: 4px;
+}
+.cm-model-option {
+  display: block;
+  width: 100%;
+  padding: 6px 7px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.cm-model-option[data-selected='true'] {
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary, #4f7cff) 10%, transparent);
+  color: var(--dsw-alias-brand-primary, #4f7cff);
+}
+.cm-model-failure {
+  flex-basis: 100%;
+  color: var(--dsw-alias-state-error-primary);
+  font-size: 11px;
+  line-height: 1.45;
+}
 .atnet-chips {
   display: flex;
   flex-wrap: wrap;

@@ -1,9 +1,10 @@
 import type { CSSProperties, ReactNode } from 'react'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { IconWorkspaceTreeOutlineRegular, StateDot } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { AgentNetworkForest, AgentNetworkNode } from './model.ts'
+import type { AgentNetworkForest, AgentNetworkLiveState, AgentNetworkNode } from './model.ts'
 import { agentNetworkFromSnapshot, applyAgentNetworkState, compactDuration, compactNumber, initialsOf } from './model.ts'
 import { useAgentNetworkLiveState } from './live-state.ts'
+import { CommanderModelPicker } from './commander-model.tsx'
 
 const CARD_H = 116
 const COMPACT_H = 92
@@ -18,6 +19,8 @@ interface SnapshotFace {
 
 export interface AgentNetworkCardProps {
   forest: AgentNetworkForest | null
+  model?: AgentNetworkLiveState['model'] | undefined
+  commanderSessionId?: string | undefined
   sessionId?: string | undefined
   selectedId?: string | null | undefined
   onOpen?: ((id: string) => void) | undefined
@@ -99,6 +102,8 @@ export function AgentNetworkPanel({ ctx, sessionId, compact = false }: AgentNetw
   return (
     <AgentNetworkCard
       forest={forest}
+      model={live?.model ?? null}
+      commanderSessionId={live?.agents.commander?.sessionId}
       sessionId={sessionId}
       compact={compact}
       framed={false}
@@ -220,6 +225,8 @@ function layoutForest(forest: AgentNetworkForest, width: number, compact: boolea
 
 export function AgentNetworkCard({
   forest,
+  model,
+  commanderSessionId,
   sessionId,
   selectedId,
   onOpen,
@@ -282,6 +289,11 @@ export function AgentNetworkCard({
         </span>
         <span className="atnet-card-sub">当前 Agent 与子 Agent 的实时上下文 · 点击节点打开会话</span>
       </div>
+      <CommanderModelPicker
+        model={model ?? null}
+        commanderSessionId={commanderSessionId}
+        currentSessionId={sessionId}
+      />
       <div className="atnet-chips">
         <span className="atnet-chip">{forest?.nodes.length ?? 0} 个 Agent</span>
         <span className={'atnet-chip' + (running > 0 ? ' atnet-chip-on' : '')}>{running} 个运行中</span>

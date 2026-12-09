@@ -5,6 +5,7 @@ import type {} from '@deepseek-ai/dsh-workspace'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { watchLedgerState } from './host/ledger-state.ts'
 import { watchSubagentCompact } from './host/subagent-compact.ts'
+import { watchCommanderModel } from './host/commander-model.ts'
 import { LedgerService } from './state/ledger.ts'
 import { StateStore } from './state/store.ts'
 import { TeamService, readyMessage } from './team.ts'
@@ -14,6 +15,7 @@ import { installTeamTools } from './tools.ts'
 import { Supervisor } from './supervisor.ts'
 import { specialistRoles } from './state/schema.ts'
 import { filterIgnoredSettlements, hasBusinessInput, partitionWaitingInput } from './waiting-user.ts'
+import { claimDeferredTeamModel, syncTeamMemberModel } from './team-model.ts'
 
 export const name = 'arch-team'
 export const inject = ['agents', 'agentPresets', 'agentTeams', 'llm', 'sessionPersistence', 'sessionProjections', 'sessionQuery', 'sessions', 'storageDomain', 'subagents', 'systemPrompt', 'tools', 'workspaceRegistry']
@@ -23,6 +25,7 @@ export async function apply(ctx: Context): Promise<void> {
   const team = new TeamService(ctx, store)
   const ledger = new LedgerService(store)
   watchSubagentCompact(ctx, store)
+  watchCommanderModel(ctx, store)
   const interactionsRef: { current?: Interactions } = {}
   const supervisor = new Supervisor(
     ctx,
@@ -120,6 +123,18 @@ export async function apply(ctx: Context): Promise<void> {
     const firstTurn = ctx.agents.turnBoundaryOf(agent.session).lastTurn === 0
     await alignComposition(agent)
     const role = configure(agent)
+    if (role !== undefined && role !== 'architect' && role !== 'commander' && step === 1) {
+      const actor = store.read(agent.session)
+      const root = actor === null ? null : store.read(SessionId(actor.rootSessionId))
+      const commanderState = root?.role === 'architect' && root.team.state === 'ready'
+        ? root.team.members.commander
+        : undefined
+      if (commanderState !== undefined) {
+        const commanderId = SessionId(commanderState.childId)
+        const commander = ctx.agents.get(commanderId)
+        if (commander !== undefined) claimDeferredTeamModel(agent, commander)
+      }
+    }
     if (messages.length > 0) ctx.logger.info(`arch-team pre-step: Session ${agent.id}, declared=${String(declaredPreset(agent))}, composed=${String(ctx.agentPresets.composedPreset(agent.ctx))}, role=${String(role)}, installed=${String(disposers.has(agent))}, tools=${ctx.tools.definitions(agent).map(tool => tool.name).filter(name => name.startsWith('team_')).join(',')}`)
     if (role) assertConfigured(agent, role)
     if (role) {
@@ -188,9 +203,21 @@ export async function apply(ctx: Context): Promise<void> {
     return filtered.length === decision.messages.length ? decision : { ...decision, messages: filtered }
   })
   ctx.on('agent/turn-stopping', async ({ agent, turn, signal }) => {
-    if (roleForPreset(declaredPreset(agent)) !== 'architect') return
-    await interactions.reconcileTerminal(agent, turn, signal)
-    await interactions.recordUserReply(agent, turn)
+    const role = roleForPreset(declaredPreset(agent))
+    if (role === 'architect') {
+      await interactions.reconcileTerminal(agent, turn, signal)
+      await interactions.recordUserReply(agent, turn)
+    }
+    if (role !== 'commander') return
+    const commander = agent
+    const root = await team.contextOf(commander)
+    for (const memberRole of specialistRoles) {
+      const childId = root.members[memberRole]?.childId
+      if (childId === undefined) continue
+      const id = SessionId(childId)
+      const member = ctx.agents.get(id)
+      if (member !== undefined) syncTeamMemberModel(member, commander)
+    }
   })
   ctx.effect(() => async () => {
     await supervisor.stop()

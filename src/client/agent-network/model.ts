@@ -43,6 +43,10 @@ export interface AgentNetworkLiveState {
     role: string
     running: boolean
   }>
+  model?: {
+    commander: string
+    selection: string
+  } | null | undefined
 }
 
 export interface AgentNetworkEdge {

@@ -31,6 +31,16 @@ interface LedgerSnapshot {
     balance: number
   }[]
   agents: Record<string, { sessionId: string; role: LedgerNode; running: boolean }>
+  model: {
+    commander: string
+    selection: string
+  } | null
+}
+
+function modelLabel(selection: { provider: string; model: string; reasoningEffort?: unknown } | undefined): string | null {
+  if (selection === undefined) return null
+  const effort = selection.reasoningEffort === undefined ? '' : ` · ${String(selection.reasoningEffort)}`
+  return `${selection.provider}/${selection.model}${effort}`
 }
 
 function json(value: unknown): Response {
@@ -95,6 +105,8 @@ async function snapshotOf(
       }
     }
   }
+  const commanderState = root.team.state === 'ready' ? root.team.members.commander : undefined
+  const commander = commanderState === undefined ? undefined : ctx.agents.get(SessionId(commanderState.childId))
   return {
     role: state.role,
     activeTask: root.activeTask === true,
@@ -102,6 +114,10 @@ async function snapshotOf(
     total: ledger.total(rootId),
     entries: ledger.entries(rootId),
     agents,
+    model: commander === undefined || commanderState === undefined ? null : {
+      commander: commanderState.childId,
+      selection: modelLabel(commander.model.current()) ?? '',
+    },
   }
 }
 

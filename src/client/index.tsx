@@ -14,7 +14,6 @@ import {
   parseCommanderReportText,
   type CommanderReport,
 } from './agent-network/commander-report.ts'
-import { registerSubagentCompactCommand } from './subagent-compact.ts'
 import { TeamRecoveryAction } from './team-recovery.tsx'
 
 export { AgentNetworkCard } from './agent-network/card.tsx'
@@ -261,7 +260,6 @@ export function apply(raw: Context): void {
     () => ctx.uiConversation.events.register(commanderReportDefinition),
     'arch-team-commander-report: node',
   )
-  registerSubagentCompactCommand(ctx)
   ctx.effect(() => ctx.sidebarRightTabs.register({
     id: TAB_ID,
     kind: TAB_KIND,

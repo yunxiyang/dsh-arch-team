@@ -6,10 +6,13 @@ import type {} from '@deepseek-ai/dsh-agent-team'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-query'
 import type {} from '@deepseek-ai/dsh-subagent'
+import { ReasoningEffortId } from '@deepseek-ai/dsh-llm/brand'
+import type { AgentOptions } from '@deepseek-ai/dsh-agent'
 import { memberRoles, specialistRoles, type MemberRole, type Snapshot } from './state/schema.ts'
 import { StateStore } from './state/store.ts'
 import { presetId } from './roles.ts'
 import type { Role } from './roles.ts'
+import { teamModelOf } from './team-model.ts'
 
 export type ArchitectSnapshot = Extract<Snapshot, { role: 'architect' }>
 type ReadyTeam = Extract<ArchitectSnapshot['team'], { state: 'ready' }>
@@ -169,6 +172,9 @@ export class TeamService {
 
   private async ensureMember(root: Agent, role: MemberRole, signal: AbortSignal, parentAgent?: Agent): Promise<void> {
     const rootState = this.rootSnapshot(root)
+    const commander = rootState.team.members.commander
+      ? this.ctx.agents.get(SessionId(rootState.team.members.commander.childId))
+      : undefined
     const existing = rootState.team.members[role]
     if (existing && 'messageId' in existing) {
       await this.verifyMember(root, role, existing, signal)
@@ -196,8 +202,16 @@ export class TeamService {
     } else {
       this.starting.set(childId, { rootId: root.id, parentId: parent.id, role })
       try {
+        const liveCommander = role === 'commander'
+          ? parent
+          : this.commanderForSpecialist(root.id, parent.id, commander)
+        if (role === 'commander') this.pinInheritedModel(liveCommander)
+        const agentOptions = role === 'commander'
+          ? undefined
+          : agentOptionsOf(teamModelOf(liveCommander))
         const activation = await this.ctx.subagents.startActivation({
           provider: 'spawn', childId, name: role, label: role, agentPreset: presetId(role), parent,
+          ...agentOptions === undefined ? {} : { agentOptions },
           delivery: 'caller', prompt: [{ type: 'text', text: readyMessage }], signal,
         })
         const result = await activation.result
@@ -261,6 +275,29 @@ export class TeamService {
     return SessionId(commander.childId)
   }
 
+  private commanderForSpecialist(rootId: SessionId, parentId: SessionId, commander: Agent | undefined): Agent {
+    if (commander === undefined) throw new Error(`Team ${rootId}: commander is unavailable`)
+    if (parentId !== commander.id) {
+      throw new Error(`Session ${parentId}: specialist creator is not commander ${commander.id}`)
+    }
+    return commander
+  }
+
+  private pinInheritedModel(commander: Agent): void {
+    if (commander.model.current() !== undefined) return
+    const provider = commander.session.requestHeader()?.config.provider ?? commander.options.provider
+    const model = commander.session.requestHeader()?.config.model ?? commander.options.model
+    if (provider === undefined || model === undefined) {
+      throw new Error('architect is not ready for model inheritance')
+    }
+    const effort = commander.session.requestHeader()?.config.reasoningEffort ?? commander.options.reasoningEffort
+    commander.model.select({
+      provider,
+      model,
+      ...effort === undefined ? {} : { reasoningEffort: effort },
+    })
+  }
+
   private rootIdFromParent(role: MemberRole, parentId: SessionId): SessionId {
     if (role === 'commander') return parentId
     const parent = this.ctx.agents.get(parentId)
@@ -269,4 +306,14 @@ export class TeamService {
     return SessionId(state.rootSessionId)
   }
 
+}
+
+function agentOptionsOf(selection: { provider: string; model: string; reasoningEffort?: string }): AgentOptions {
+  return {
+    provider: selection.provider,
+    model: selection.model,
+    ...selection.reasoningEffort === undefined
+      ? {}
+      : { reasoningEffort: ReasoningEffortId(selection.reasoningEffort) },
+  }
 }
