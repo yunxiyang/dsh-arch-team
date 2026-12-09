@@ -73,8 +73,19 @@ interface SessionHeaderActionProps {
   sessionId: string
 }
 
+type ContextPressureValue = {
+  pressureTokens?: number
+  contextWindow?: number
+}
+
+type ContextProjectionReader = {
+  (key: 'contextPressure'): ContextPressureValue | undefined
+  (key: 'archTeamReplayContext'): number | undefined
+}
+
 interface InputRightProps {
   sessionId: string
+  useProjection: ContextProjectionReader
 }
 
 interface TerminalDisplayViewProps {
@@ -237,6 +248,53 @@ function CommanderReportView({ node, t }: CommanderReportViewProps) {
   )
 }
 
+function compactTokens(value: number): string {
+  if (value < 1_000) return String(value)
+  if (value < 1_000_000) {
+    return `${Math.round(value / 100) / 10}K`
+  }
+  return `${Math.round(value / 100_000) / 10}M`
+}
+
+function ActualContextMeter({
+  useProjection,
+}: {
+  useProjection: ContextProjectionReader
+}): ReactNode {
+  const pressure = useProjection('contextPressure')
+  const replayTokens = useProjection('archTeamReplayContext') ?? 0
+  const pressureTokens = pressure?.pressureTokens
+  const usedTokens = pressureTokens === undefined ? undefined : pressureTokens + replayTokens
+  const contextWindow = pressure?.contextWindow
+
+  if (
+    usedTokens === undefined
+    || contextWindow === undefined
+    || contextWindow <= 0
+  ) {
+    return null
+  }
+
+  const percent = Math.min(
+    100,
+    Math.round(usedTokens / contextWindow * 100),
+  )
+  const title = `最近请求实际输入 ${usedTokens.toLocaleString()} / `
+    + `上下文窗口 ${contextWindow.toLocaleString()} tokens`
+
+  return (
+    <span
+      className="atnet-actual-context"
+      title={title}
+      aria-label={title}
+    >
+      <strong>{compactTokens(usedTokens)}</strong>
+      <span aria-hidden>·</span>
+      <strong>{percent}%</strong>
+    </span>
+  )
+}
+
 function installStyles(): () => void {
   if (typeof document === 'undefined') return () => undefined
   const existing = document.querySelector<HTMLStyleElement>(`style[data-plugin-css="${AGENT_NETWORK_STYLE_ID}"]`)
@@ -283,6 +341,10 @@ export function apply(raw: Context): void {
     { name: 'conversation.session.header.actions', id: 'arch-team-session-status', order: 15 },
     (props: SessionHeaderActionProps) => <SessionStatusAction sessionId={props.sessionId} />,
   )), 'arch-team-agent-network: session header status')
+  ctx.effect(() => ctx.slots.inject('conversation.input.right', () => ctx.slots.register(
+    { name: 'conversation.input.right', id: 'arch-team-actual-context', order: -10 },
+    (props: InputRightProps) => <ActualContextMeter useProjection={props.useProjection} />,
+  )), 'arch-team-agent-network: actual context')
   ctx.effect(() => ctx.slots.inject('conversation.input.right', () => ctx.slots.register(
     { name: 'conversation.input.right', id: 'arch-team-recovery', order: 15 },
     (props: InputRightProps) => <TeamRecoveryAction sessionId={props.sessionId} />,

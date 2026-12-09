@@ -4,6 +4,7 @@ import type {} from '@deepseek-ai/dsh-agent-loop'
 import type {} from '@deepseek-ai/dsh-workspace'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { watchLedgerState } from './host/ledger-state.ts'
+import { replayContextProjectionDefinition } from './host/replay-context.ts'
 import { watchSubagentCompact } from './host/subagent-compact.ts'
 import { watchCommanderModel } from './host/commander-model.ts'
 import { LedgerService } from './state/ledger.ts'
@@ -228,6 +229,7 @@ export async function apply(ctx: Context): Promise<void> {
   })
   const { agentPresetProjectionDefinition } = await import('@deepseek-ai/dsh-agent-preset-registry')
   presetProjection = await ctx.sessionProjections.register(agentPresetProjectionDefinition)
+  await ctx.sessionProjections.register(replayContextProjectionDefinition)
   for (const agent of ctx.agents.list()) configure(agent)
   supervisor.request()
   ctx.logger.info('archTeam storage domain opened')

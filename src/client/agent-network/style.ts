@@ -27,6 +27,22 @@ export const agentNetworkStyles = String.raw`
   font-size: 12px;
   font-weight: 600;
 }
+.atnet-actual-context {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  height: 28px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+}
+.atnet-actual-context strong {
+  color: var(--dsw-alias-label-primary);
+  font-weight: 550;
+}
 .atnet-recovery-button {
   display: grid;
   place-items: center;

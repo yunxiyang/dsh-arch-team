@@ -30,6 +30,11 @@ function replayStateCharacters(message: Message): number {
   return serialized.length
 }
 
+export function estimateReplayStateTokens(message: Message): number {
+  const characters = replayStateCharacters(message)
+  return characters === 0 ? 0 : Math.ceil(characters / 2) + 8
+}
+
 export function estimateCompactionTokens(message: Message): number {
   let characters = replayStateCharacters(message)
   for (const block of message.content) {

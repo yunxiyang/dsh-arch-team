@@ -1,6 +1,6 @@
 import { SessionSeq } from "@deepseek-ai/dsh-session";
-import z from "@deepseek-ai/schemastery";
 import { CompactionResult, CompactionTrigger } from "@deepseek-ai/dsh-compaction";
+import z from "@deepseek-ai/schemastery";
 import { BasicCompactionConfig, BasicCompactionEngine } from "@deepseek-ai/dsh-compaction-basic";
 import { Context } from "@deepseek-ai/cordis";
 import { Agent } from "@deepseek-ai/dsh-agent";
