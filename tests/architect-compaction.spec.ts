@@ -15,6 +15,7 @@ import {
   type SessionEvent,
 } from '@deepseek-ai/dsh-session'
 import {
+  estimateCompactionTokens,
   extractArchitectSource,
   segmentSource,
   selectAutomaticCompactionEnd,
@@ -52,6 +53,57 @@ function estimate(message: Message): number {
 }
 
 describe('architect source extraction', () => {
+  it('prices assistant replay state into architect outbound history', () => {
+    const visible = createAssistantMessage({
+      content: [{ type: 'text', text: 'visible' }],
+      source: { provider: 'mock', model: 'mock' },
+    })
+    const replayState = {
+      response: { id: 'response-1' },
+      blocks: [{ type: 'reasoning', thinkingSignature: 'x'.repeat(100_000) }],
+    }
+    const replayed = createAssistantMessage({
+      content: [{ type: 'text', text: 'visible' }],
+      source: { provider: 'mock', model: 'mock', replayState },
+    })
+
+    expect(estimateCompactionTokens(replayed))
+      .toBe(Math.ceil(('visible'.length + JSON.stringify(replayState).length) / 2) + 8)
+  })
+
+  it('keeps reasoning-only replay metadata as a compactable source entry', () => {
+    const replayState = {
+      response: { id: 'response-1' },
+      blocks: [{ type: 'reasoning', thinkingSignature: 'x'.repeat(10_000) }],
+    }
+    const assistant = createAssistantMessage({
+      content: [{ type: 'reasoning', text: '' }],
+      source: { provider: 'mock', model: 'mock', replayState },
+    })
+    const events = [
+      event(0, 'turn/start', { turn: 1 }),
+      event(1, 'step/start', { turn: 1, step: 1 }),
+      event(2, 'assistant/message', {
+        turn: 1,
+        step: 1,
+        message: assistant,
+        stream: [],
+      }, { surfaceOp: 'append' }),
+      event(3, 'turn/end', { turn: 1, reason: { kind: 'completed' } }),
+    ]
+    const session = {
+      id: 'reasoning-only-test',
+      seq: events.length,
+      eventAt: (seq: SessionSeq) => events[Number(seq)],
+      deriveEventMessage: (candidate: SessionEvent) => deriveEventMessage(candidate),
+    }
+
+    const entries = extractArchitectSource(session, estimateCompactionTokens, { throughSeq: 3 })
+    expect(entries).toHaveLength(1)
+    expect(entries[0]).toMatchObject({ seq: SessionSeq(2), role: 'assistant', text: '' })
+    expect(entries[0]!.tokens).toBeGreaterThan(0)
+  })
+
   it('reads append-origin log messages and skips checkpoint replacements', () => {
     const user = createUserMessage({
       content: [{ type: 'text', text: '实现架构师压缩' }],
@@ -147,6 +199,47 @@ describe('architect source segmentation', () => {
     expect(segments[0]?.startTurn).toBe(1)
     expect(segments[0]?.endTurn).toBe(1)
     expect(tail.map(entry => entry.turn)).toEqual([2])
+  })
+
+  it('triggers automatic compaction from replay-heavy assistant history', () => {
+    const replayState = {
+      response: { id: 'response-1' },
+      blocks: [{ type: 'reasoning', thinkingSignature: 'x'.repeat(100_000) }],
+    }
+    const events: SessionEvent[] = []
+    for (let turn = 1; turn <= 6; turn += 1) {
+      events.push(
+        event(events.length, 'turn/start', { turn }),
+        event(events.length, 'user/message', createUserMessage({
+          content: [{ type: 'text', text: `turn ${turn}` }],
+          source: { kind: 'user' },
+        }), { surfaceOp: 'append' }),
+        event(events.length, 'step/start', { turn, step: 1 }),
+        event(events.length, 'assistant/message', {
+          turn,
+          step: 1,
+          message: createAssistantMessage({
+            content: [{ type: 'reasoning', text: '' }],
+            source: { provider: 'mock', model: 'mock', replayState },
+          }),
+          stream: [],
+        }, { surfaceOp: 'append' }),
+        event(events.length, 'turn/end', { turn, reason: { kind: 'completed' } }),
+      )
+    }
+    const session = {
+      id: 'replay-heavy-test',
+      seq: events.length,
+      eventAt: (seq: SessionSeq) => events[Number(seq)],
+      deriveEventMessage: (candidate: SessionEvent) => deriveEventMessage(candidate),
+    }
+
+    const entries = extractArchitectSource(session, estimateCompactionTokens, {
+      throughSeq: SessionSeq(events.length - 1),
+    })
+    const { segments } = segmentSource(entries)
+    expect(segments).toHaveLength(6)
+    expect(selectAutomaticCompactionEnd(segments)).not.toBeNull()
   })
 
   it('keeps turns contiguous without regrouping equal turn numbers', () => {

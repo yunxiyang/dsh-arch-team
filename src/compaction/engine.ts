@@ -55,6 +55,7 @@ import {
   type SourceEntry,
   type SourceSegment,
 } from './source.ts'
+import { resolveCompactionTarget } from './target.ts'
 
 const PROMPT_VERSION = 'architect-positive-runtime-v2'
 const SEGMENTATION_VERSION = 'char2-v2'
@@ -527,12 +528,13 @@ export class ArchitectCompactionEngine extends BasicCompactionEngine {
   }
 
   private targetOf(agent: Agent): { provider: string; model: string } {
-    const routed = agent.session.requestHeader()?.config
-    const selected = agent.model.current()
-    const provider = this.config.summarizationProvider || routed?.provider || selected?.provider || agent.options.provider
-    const model = this.config.summarizationModel || routed?.model || selected?.model || agent.options.model
-    if (!provider || !model) throw new Error('architect compaction has no routed provider/model')
-    return { provider, model }
+    return resolveCompactionTarget({
+      summarizationProvider: this.config.summarizationProvider,
+      summarizationModel: this.config.summarizationModel,
+      selected: agent.model.current(),
+      routed: agent.session.requestHeader()?.config,
+      fallback: agent.options,
+    })
   }
 
   private recoverPending(
@@ -831,11 +833,17 @@ export class ArchitectCompactionEngine extends BasicCompactionEngine {
       }
       const shadowedTokenCount = selectedPrices.reduce((total, node) => total + node.heuristicTokens, 0)
       const shadowedRouteTokenCount = selectedPrices.reduce((total, node) => total + node.tokens, 0)
+      const shadowedSourceSeqs = new Set(actualSelection.shadowedSeqs.map(seq => Number(seq)))
+      const shadowedSourceTokenCount = sourceEntries.reduce(
+        (total, entry) => shadowedSourceSeqs.has(Number(entry.seq)) ? total + entry.tokens : total,
+        0,
+      )
+      const shadowedOutboundTokenCount = Math.max(shadowedRouteTokenCount, shadowedSourceTokenCount)
       const replacementTokens = this.ctx.tokenMeter.estimateMessage(replacement)
-      if (replacementTokens >= shadowedRouteTokenCount) {
+      if (replacementTokens >= shadowedOutboundTokenCount) {
         throw new Error(
           `architect compaction memory is not smaller than the shadowed context `
-          + `(${replacementTokens} >= ${shadowedRouteTokenCount})`,
+          + `(${replacementTokens} >= ${shadowedOutboundTokenCount})`,
         )
       }
 
@@ -847,7 +855,7 @@ export class ArchitectCompactionEngine extends BasicCompactionEngine {
         ...prepared.rawOutput === '' ? {} : { rawOutput: [{ type: 'text', text: prepared.rawOutput }] },
         shadowedRange: { start: actualSelection.start, end: actualSelection.end },
         shadowedSeqs: [...actualSelection.shadowedSeqs],
-        shadowedTokenCount,
+        shadowedTokenCount: Math.max(shadowedTokenCount, shadowedOutboundTokenCount),
         provider: prepared.provider,
         model: prepared.model,
         maxTokens: this.config.maxTokens,
@@ -899,7 +907,7 @@ export class ArchitectCompactionEngine extends BasicCompactionEngine {
         summary: [{ type: 'text', text: prepared.text }],
         shadowedRange: { start: actualSelection.start, end: actualSelection.end },
         shadowedSeqs: [...actualSelection.shadowedSeqs],
-        shadowedTokenCount,
+        shadowedTokenCount: Math.max(shadowedTokenCount, shadowedOutboundTokenCount),
       }
     } catch (error) {
       if (!closed) {

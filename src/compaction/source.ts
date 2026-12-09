@@ -11,8 +11,28 @@ export const MAX_SEGMENT_TOKENS = 80 * 1024
 export const STEP_CUT_TOKENS = 64 * 1024
 export const MEMORY_TOKEN_BUDGET = 128 * 1024
 
+const replayStateCharacterCache = new WeakMap<object, number>()
+
+function replayStateCharacters(message: Message): number {
+  if (message.role !== 'assistant' || message.source.kind !== 'model') return 0
+  const replayState = message.source.replayState
+  if (replayState === undefined) return 0
+  if (typeof replayState === 'object' && replayState !== null) {
+    const cached = replayStateCharacterCache.get(replayState)
+    if (cached !== undefined) return cached
+  }
+  const serialized = JSON.stringify(replayState)
+  if (serialized === undefined) {
+    throw new Error(`assistant message ${message.id}: replay state is not JSON-serializable`)
+  }
+  if (typeof replayState === 'object' && replayState !== null) {
+    replayStateCharacterCache.set(replayState, serialized.length)
+  }
+  return serialized.length
+}
+
 export function estimateCompactionTokens(message: Message): number {
-  let characters = 0
+  let characters = replayStateCharacters(message)
   for (const block of message.content) {
     switch (block.type) {
       case 'text':
@@ -154,8 +174,8 @@ export function extractArchitectSource(
     const message = session.deriveEventMessage(event)
     if (message === null) continue
     const text = messageText(message)
-    if (text === '') continue
     const tokens = estimateMessage(message)
+    if (text === '' && tokens <= 8) continue
     if (!Number.isFinite(tokens) || tokens <= 0) {
       throw new Error(`Session ${session.id}: event ${rawSeq} has invalid token price ${tokens}`)
     }
