@@ -22,7 +22,7 @@ import {
   type SourceEntry,
 } from '../src/compaction/source.ts'
 import { summaryPrompt } from '../src/compaction/prompts.ts'
-import { ArchitectMemoryStore } from '../src/compaction/store.ts'
+import { ArchitectMemoryStore, type SnapshotRow } from '../src/compaction/store.ts'
 
 const roots: string[] = []
 
@@ -50,6 +50,53 @@ function estimate(message: Message): number {
     .map(block => block.type === 'text' ? block.text : JSON.stringify(block))
     .join('\n')
   return Math.ceil(text.length / 2) + 8
+}
+
+function memoryLineTokens(statement: string): number {
+  return Math.ceil((statement.length + 6) / 2) + 8
+}
+
+function addMemoryFact(
+  store: ArchitectMemoryStore,
+  snapshot: SnapshotRow,
+  attemptKey: string,
+  index: number,
+  statement: string,
+): void {
+  const segment = {
+    index,
+    entries: [],
+    startSeq: SessionSeq(index + 1),
+    endSeq: SessionSeq(index + 1),
+    startTurn: index + 1,
+    endTurn: index + 1,
+    startStep: 1,
+    endStep: 1,
+    tokens: 10,
+  }
+  const summaryRun = store.beginRun({ attemptKey, segment, stage: 'summary' })
+  const facts = store.recordSummaryEvents(snapshot, summaryRun, [{
+    statement,
+    sources: ['E0001'],
+  }], new Map([['E0001', {
+    seq: SessionSeq(index + 1),
+    time: index + 1,
+    turn: index + 1,
+    step: 1,
+    role: 'user',
+    sourceKind: 'user',
+    text: `source ${index}`,
+    tokens: 10,
+  }]]))
+  store.completeRun(summaryRun, { rawOutput: '{"facts":[]}' })
+  const mergeRun = store.beginRun({ attemptKey, segment, stage: 'merge' })
+  store.applyMergeResults(snapshot, mergeRun, [{
+    newRef: 'N0001',
+    action: 'add',
+    history: [],
+    text: statement,
+  }], facts.map(fact => ({ ...fact, ref: 'N0001' })), [])
+  store.completeRun(mergeRun, { rawOutput: '{"results":[]}' })
 }
 
 describe('architect source extraction', () => {
@@ -410,6 +457,76 @@ describe('architect memory store', () => {
       status: 'active',
       factCount: 1,
     })
+    store.close()
+  })
+
+  it('renders the complete snapshot below half of the model window', () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-architect-memory-full-'))
+    roots.push(root)
+    const store = new ArchitectMemoryStore('session-full', join(root, 'memory.sqlite'))
+    const snapshot = store.openAttempt({
+      attemptKey: 'attempt-full',
+      sourceStartSeq: 1,
+      sourceThroughSeq: 4,
+      surfaceStartSeq: 1,
+      surfaceEndSeq: 4,
+    })
+    const statements = Array.from({ length: 4 }, (_, index) => (
+      `memory ${index} ${'x'.repeat(1000)}`
+    ))
+    for (const [index, statement] of statements.entries()) {
+      addMemoryFact(store, snapshot, 'attempt-full', index, statement)
+    }
+    const totalTokens = statements.reduce((total, statement) => (
+      total + memoryLineTokens(statement)
+    ), 0)
+
+    const rendered = store.renderSnapshot(snapshot.snapshotId, totalTokens * 2 + 2)
+
+    expect(rendered).toMatchObject({
+      tokenCount: totalTokens,
+      factCount: 4,
+      text: statements.map(statement => `- ${statement}\n`).join(''),
+    })
+    expect(store.snapshotHistory(snapshot.snapshotId)).toHaveLength(4)
+    store.close()
+  })
+
+  it('trims the rendered checkpoint at half the window without deleting memory', () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-architect-memory-trim-'))
+    roots.push(root)
+    const store = new ArchitectMemoryStore('session-trim', join(root, 'memory.sqlite'))
+    const snapshot = store.openAttempt({
+      attemptKey: 'attempt-trim',
+      sourceStartSeq: 1,
+      sourceThroughSeq: 4,
+      surfaceStartSeq: 1,
+      surfaceEndSeq: 4,
+    })
+    const statements = Array.from({ length: 4 }, (_, index) => (
+      `memory ${index} ${'x'.repeat(1000)}`
+    ))
+    for (const [index, statement] of statements.entries()) {
+      addMemoryFact(store, snapshot, 'attempt-trim', index, statement)
+    }
+    const totalTokens = statements.reduce((total, statement) => (
+      total + memoryLineTokens(statement)
+    ), 0)
+
+    const rendered = store.renderSnapshot(snapshot.snapshotId, totalTokens * 2)
+
+    expect(rendered).toMatchObject({
+      tokenCount: memoryLineTokens(statements[2]!) + memoryLineTokens(statements[3]!),
+      factCount: 2,
+      text: statements.slice(2).map(statement => `- ${statement}\n`).join(''),
+    })
+    expect(store.snapshotHistory(snapshot.snapshotId)).toHaveLength(4)
+    const db = new DatabaseSync(store.path)
+    const count = db.prepare(`
+      SELECT COUNT(*) AS count FROM memory_event WHERE session_id = ?
+    `).get('session-trim')
+    db.close()
+    expect(count).toEqual({ count: 4 })
     store.close()
   })
 

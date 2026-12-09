@@ -46,7 +46,6 @@ import {
   type MergeResult,
 } from './prompts.ts'
 import {
-  MEMORY_TOKEN_BUDGET,
   estimateCompactionTokens,
   extractArchitectSource,
   segmentSource,
@@ -651,6 +650,13 @@ export class ArchitectCompactionEngine extends BasicCompactionEngine {
         rawOutput: '',
       }
     }
+    const info = await this.ctx.llm.resolveModelInfo(target.provider, target.model, signal)
+    const contextWindow = info.context?.contextWindow
+    if (contextWindow === undefined) {
+      throw new Error(
+        `architect compaction: model ${target.provider}/${target.model} has no contextWindow`,
+      )
+    }
 
     for (const segment of segments) {
       const mergeState = store.segmentState(attemptKey, segment.index, 'merge')
@@ -710,7 +716,7 @@ export class ArchitectCompactionEngine extends BasicCompactionEngine {
       }
     }
 
-    const rendered = store.renderSnapshot(snapshot.snapshotId, MEMORY_TOKEN_BUDGET)
+    const rendered = store.renderSnapshot(snapshot.snapshotId, contextWindow)
     if (rendered.text.trim() === '') {
       throw new Error(`Session ${agent.session.id}: architect compaction produced an empty memory snapshot`)
     }

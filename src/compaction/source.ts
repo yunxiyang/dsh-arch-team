@@ -9,7 +9,6 @@ import {
 export const MIN_SEGMENT_TOKENS = 48 * 1024
 export const MAX_SEGMENT_TOKENS = 80 * 1024
 export const STEP_CUT_TOKENS = 64 * 1024
-export const MEMORY_TOKEN_BUDGET = 128 * 1024
 
 const replayStateCharacterCache = new WeakMap<object, number>()
 

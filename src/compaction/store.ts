@@ -693,11 +693,14 @@ export class ArchitectMemoryStore {
     }
   }
 
-  renderSnapshot(snapshotId: string, tokenBudget: number): {
+  renderSnapshot(snapshotId: string, maxTokens: number): {
     readonly text: string
     readonly tokenCount: number
     readonly factCount: number
   } {
+    if (!Number.isSafeInteger(maxTokens) || maxTokens <= 0) {
+      throw new Error(`architect memory snapshot maxTokens must be a positive integer, got ${String(maxTokens)}`)
+    }
     const rows = this.db.prepare(`
       SELECT e.event_key, e.statement, e.source_ref, e.event_time,
              e.source_seq, e.turn, e.step
@@ -706,14 +709,21 @@ export class ArchitectMemoryStore {
       WHERE m.snapshot_id = ?
       ORDER BY e.event_time DESC, e.source_seq DESC
     `).all(snapshotId).map(rowMemory)
+    const lines = rows.map(row => {
+      const line = `- ${row.statement}\n`
+      return { ...row, line, lineTokens: tokensOf(line) }
+    })
+    const totalTokens = lines.reduce((total, row) => total + row.lineTokens, 0)
+    const threshold = Math.floor(maxTokens / 2)
+    const keepBudget = totalTokens >= threshold
+      ? Math.floor(maxTokens / 4)
+      : Number.POSITIVE_INFINITY
     const kept: Array<MemoryRow & { readonly line: string; readonly lineTokens: number }> = []
     let tokenCount = 0
-    for (const row of rows) {
-      const line = `- ${row.statement}\n`
-      const lineTokens = tokensOf(line)
-      if (kept.length > 0 && tokenCount + lineTokens > tokenBudget) break
-      kept.push({ ...row, line, lineTokens })
-      tokenCount += lineTokens
+    for (const row of lines) {
+      if (kept.length > 0 && tokenCount + row.lineTokens > keepBudget) break
+      kept.push(row)
+      tokenCount += row.lineTokens
     }
     kept.sort((left, right) => left.eventTime - right.eventTime || left.sourceSeq - right.sourceSeq)
     const text = kept.map(row => row.line).join('')
