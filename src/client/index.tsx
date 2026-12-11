@@ -65,12 +65,20 @@ function userDisplayEvent(event: unknown): UserDisplayEvent | undefined {
     : undefined
 }
 
+type SessionProjectionReader = {
+  (key: 'contextPressure'): ContextPressureValue | undefined
+  (key: 'archTeamReplayContext'): number | undefined
+  (key: 'agentPreset'): string | null | undefined
+}
+
 interface TabProps {
   sessionId?: string | undefined
+  useProjection: SessionProjectionReader
 }
 
 interface SessionHeaderActionProps {
   sessionId: string
+  useProjection: SessionProjectionReader
 }
 
 type ContextPressureValue = {
@@ -78,14 +86,9 @@ type ContextPressureValue = {
   contextWindow?: number
 }
 
-type ContextProjectionReader = {
-  (key: 'contextPressure'): ContextPressureValue | undefined
-  (key: 'archTeamReplayContext'): number | undefined
-}
-
 interface InputRightProps {
   sessionId: string
-  useProjection: ContextProjectionReader
+  useProjection: SessionProjectionReader
 }
 
 interface TerminalDisplayViewProps {
@@ -259,8 +262,9 @@ function compactTokens(value: number): string {
 function ActualContextMeter({
   useProjection,
 }: {
-  useProjection: ContextProjectionReader
+  useProjection: SessionProjectionReader
 }): ReactNode {
+  const preset = useProjection('agentPreset')
   const pressure = useProjection('contextPressure')
   const replayTokens = useProjection('archTeamReplayContext') ?? 0
   const pressureTokens = pressure?.pressureTokens
@@ -268,6 +272,8 @@ function ActualContextMeter({
   const contextWindow = pressure?.contextWindow
 
   if (
+    preset !== 'arch-team-architect'
+    ||
     usedTokens === undefined
     || contextWindow === undefined
     || contextWindow <= 0
@@ -293,6 +299,50 @@ function ActualContextMeter({
       <strong>{percent}%</strong>
     </span>
   )
+}
+
+function isArchTeamPreset(preset: string | null | undefined): boolean {
+  return preset?.startsWith('arch-team-') === true
+}
+
+function ArchTeamNetworkTab({
+  ctx,
+  sessionId,
+  useProjection,
+}: {
+  ctx: ClientContext
+  sessionId?: string | undefined
+  useProjection: SessionProjectionReader
+}): ReactNode {
+  const preset = useProjection('agentPreset')
+  if (!isArchTeamPreset(preset)) return null
+  return (
+    <div className="atnet-panel">
+      <AgentNetworkPanel ctx={ctx} sessionId={sessionId} compact />
+    </div>
+  )
+}
+
+function ArchTeamSessionStatus({
+  sessionId,
+  useProjection,
+}: {
+  sessionId: string
+  useProjection: SessionProjectionReader
+}): ReactNode {
+  const preset = useProjection('agentPreset')
+  return <SessionStatusAction sessionId={sessionId} enabled={isArchTeamPreset(preset)} />
+}
+
+function ArchTeamRecovery({
+  sessionId,
+  useProjection,
+}: {
+  sessionId: string
+  useProjection: SessionProjectionReader
+}): ReactNode {
+  const preset = useProjection('agentPreset')
+  return <TeamRecoveryAction sessionId={sessionId} enabled={isArchTeamPreset(preset)} />
 }
 
 function installStyles(): () => void {
@@ -332,14 +382,18 @@ export function apply(raw: Context): void {
   ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register(
     { name: 'sidebar.right.pane.tab', key: TAB_ID },
     (props: TabProps) => (
-      <div className="atnet-panel">
-        <AgentNetworkPanel ctx={ctx} sessionId={props.sessionId} compact />
-      </div>
+      <ArchTeamNetworkTab
+        ctx={ctx}
+        sessionId={props.sessionId}
+        useProjection={props.useProjection}
+      />
     ),
   )), 'arch-team-agent-network: tab body')
   ctx.effect(() => ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register(
     { name: 'conversation.session.header.actions', id: 'arch-team-session-status', order: 15 },
-    (props: SessionHeaderActionProps) => <SessionStatusAction sessionId={props.sessionId} />,
+    (props: SessionHeaderActionProps) => (
+      <ArchTeamSessionStatus sessionId={props.sessionId} useProjection={props.useProjection} />
+    ),
   )), 'arch-team-agent-network: session header status')
   ctx.effect(() => ctx.slots.inject('conversation.input.right', () => ctx.slots.register(
     { name: 'conversation.input.right', id: 'arch-team-actual-context', order: -10 },
@@ -347,7 +401,9 @@ export function apply(raw: Context): void {
   )), 'arch-team-agent-network: actual context')
   ctx.effect(() => ctx.slots.inject('conversation.input.right', () => ctx.slots.register(
     { name: 'conversation.input.right', id: 'arch-team-recovery', order: 15 },
-    (props: InputRightProps) => <TeamRecoveryAction sessionId={props.sessionId} />,
+    (props: InputRightProps) => (
+      <ArchTeamRecovery sessionId={props.sessionId} useProjection={props.useProjection} />
+    ),
   )), 'arch-team-agent-network: input recovery')
   ctx.effect(() => ctx.slots.inject('conversation.chat.node', () => ctx.slots.register(
     { name: 'conversation.chat.node', key: 'arch-team-display' },

@@ -53,11 +53,14 @@ function liveStateOf(value: unknown): AgentNetworkLiveState | null {
   }
 }
 
-export function useAgentNetworkLiveState(sessionId: string | undefined): AgentNetworkLiveState | null {
+export function useAgentNetworkLiveState(
+  sessionId: string | undefined,
+  enabled = true,
+): AgentNetworkLiveState | null {
   const [state, setState] = useState<AgentNetworkLiveState | null>(null)
   useEffect(() => {
     setState(null)
-    if (sessionId === undefined || sessionId === '') return undefined
+    if (!enabled || sessionId === undefined || sessionId === '') return undefined
     let disposed = false
     let timer: ReturnType<typeof setTimeout> | undefined
     let controller: AbortController | undefined
@@ -88,6 +91,6 @@ export function useAgentNetworkLiveState(sessionId: string | undefined): AgentNe
       controller?.abort()
       if (timer !== undefined) clearTimeout(timer)
     }
-  }, [sessionId])
+  }, [enabled, sessionId])
   return state
 }

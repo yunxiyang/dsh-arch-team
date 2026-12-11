@@ -26,8 +26,14 @@ function labelOf(status: SessionStatus): string {
   }
 }
 
-export function SessionStatusAction({ sessionId }: { sessionId?: string | undefined }): ReactNode {
-  const live = useAgentNetworkLiveState(sessionId)
+export function SessionStatusAction({
+  sessionId,
+  enabled = true,
+}: {
+  sessionId?: string | undefined
+  enabled?: boolean
+}): ReactNode {
+  const live = useAgentNetworkLiveState(sessionId, enabled)
   if (live === null) return null
   const running = Object.values(live.agents).some(agent => agent.running)
   const status = sessionStatusOf(live.waitingUser, running)
