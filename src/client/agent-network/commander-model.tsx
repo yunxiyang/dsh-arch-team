@@ -9,6 +9,10 @@ interface CatalogModel {
   readonly name: string
   readonly reasoning?: {
     readonly defaultEffort?: string
+    readonly efforts?: readonly {
+      readonly id: string
+      readonly name: string
+    }[]
   }
 }
 
@@ -23,7 +27,11 @@ interface ModelChoice {
   readonly label: string
   readonly provider: string
   readonly model: string
-  readonly reasoningEffort?: string
+  readonly defaultReasoningEffort?: string
+  readonly reasoningEfforts: readonly {
+    readonly id: string
+    readonly name: string
+  }[]
 }
 
 interface SelectedModel {
@@ -59,12 +67,26 @@ function choicesOf(value: unknown): ModelChoice[] {
       const model = recordOf(rawModel)
       if (model === null || typeof model.id !== 'string') continue
       const reasoning = recordOf(model.reasoning)
+      const reasoningEfforts: { id: string; name: string }[] = []
+      if (Array.isArray(reasoning?.efforts)) {
+        for (const rawEffort of reasoning.efforts) {
+          const effort = recordOf(rawEffort)
+          if (effort === null || typeof effort.id !== 'string' || effort.id === '') continue
+          reasoningEfforts.push({
+            id: effort.id,
+            name: typeof effort.name === 'string' ? effort.name : effort.id,
+          })
+        }
+      }
       choices.push({
         id: `${group.id}/${model.id}`,
         label: typeof model.name === 'string' ? model.name : model.id,
         provider: group.id,
         model: model.id,
-        ...typeof reasoning?.defaultEffort === 'string' ? { reasoningEffort: reasoning.defaultEffort } : {},
+        ...typeof reasoning?.defaultEffort === 'string'
+          ? { defaultReasoningEffort: reasoning.defaultEffort }
+          : {},
+        reasoningEfforts,
       })
     }
   }
@@ -125,11 +147,15 @@ export function CommanderModelPicker({ model, commanderSessionId, currentSession
   const [loadState, setLoadState] = useState<ModelLoadState>('idle')
   const [failure, setFailure] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [pendingChoice, setPendingChoice] = useState<ModelChoice | null>(null)
+  const [pendingEffort, setPendingEffort] = useState<string | undefined>(undefined)
 
   useEffect(() => {
     setChoices(null)
     setLoadState('idle')
     setFailure(null)
+    setPendingChoice(null)
+    setPendingEffort(undefined)
   }, [model?.commander])
 
   const commander = identityOf(model) ?? (commanderSessionId === undefined
@@ -158,7 +184,7 @@ export function CommanderModelPicker({ model, commanderSessionId, currentSession
     }
   }
 
-  const select = (choice: ModelChoice): void => {
+  const select = (choice: ModelChoice, reasoningEffort: string | undefined): void => {
     if (busy) return
     setBusy(true)
     setFailure(null)
@@ -170,10 +196,30 @@ export function CommanderModelPicker({ model, commanderSessionId, currentSession
       sessionId: commander.sessionId,
       provider: choice.provider,
       model: choice.model,
-      ...choice.reasoningEffort === undefined ? {} : { reasoningEffort: choice.reasoningEffort },
-    }).then(() => setChoices(null), (reason: unknown) => {
+      ...reasoningEffort === undefined ? {} : { reasoningEffort },
+    }).then(() => {
+      setChoices(null)
+      setPendingChoice(null)
+      setPendingEffort(undefined)
+    }, (reason: unknown) => {
       setFailure(errorText(reason))
     }).finally(() => setBusy(false))
+  }
+
+  const choose = (choice: ModelChoice): void => {
+    const currentEffort = selected !== null
+      && selected.provider === choice.provider
+      && selected.model === choice.model
+      ? selected.reasoningEffort
+      : undefined
+    const defaultEffort = currentEffort ?? choice.defaultReasoningEffort ?? choice.reasoningEfforts[0]?.id
+    if (choice.reasoningEfforts.length <= 1) {
+      select(choice, defaultEffort)
+      return
+    }
+    setPendingChoice(choice)
+    setPendingEffort(defaultEffort)
+    setFailure(null)
   }
 
   if (loadState !== 'ready' || choices === null) {
@@ -195,6 +241,36 @@ export function CommanderModelPicker({ model, commanderSessionId, currentSession
     )
   }
 
+  if (pendingChoice !== null) {
+    return (
+      <div className="cm-model-list" role="group" aria-label="指挥官推理强度">
+        <div className="cm-model-list-title">
+          <span>{pendingChoice.label} · 推理强度</span>
+          <button type="button" disabled={busy} onClick={() => {
+            setPendingChoice(null)
+            setPendingEffort(undefined)
+          }}>返回</button>
+        </div>
+        {pendingChoice.reasoningEfforts.map(effort => (
+          <button
+            key={effort.id}
+            type="button"
+            className="cm-model-option"
+            disabled={busy}
+            data-selected={pendingEffort === effort.id}
+            onClick={() => {
+              setPendingEffort(effort.id)
+              select(pendingChoice, effort.id)
+            }}
+          >
+            {effort.name}
+          </button>
+        ))}
+        {failure === null ? null : <span className="cm-model-failure" role="alert">{failure}</span>}
+      </div>
+    )
+  }
+
   return (
     <div className="cm-model-list" role="group" aria-label="指挥官模型">
       <div className="cm-model-list-title">
@@ -211,7 +287,7 @@ export function CommanderModelPicker({ model, commanderSessionId, currentSession
           className="cm-model-option"
           disabled={busy}
           data-selected={selected !== null && choice.provider === selected.provider && choice.model === selected.model}
-          onClick={() => select(choice)}
+          onClick={() => choose(choice)}
         >
           {choice.label}
         </button>

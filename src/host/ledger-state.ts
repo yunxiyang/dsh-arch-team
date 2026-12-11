@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { SessionId } from '@deepseek-ai/dsh-session'
+import type SessionQueryEngine from '@deepseek-ai/dsh-session-query'
 import { memberRoles } from '../state/schema.ts'
 import type { LedgerChannel, LedgerNode } from '../state/schema.ts'
 import type { StateStore } from '../state/store.ts'
@@ -37,10 +38,34 @@ interface LedgerSnapshot {
   } | null
 }
 
-function modelLabel(selection: { provider: string; model: string; reasoningEffort?: unknown } | undefined): string | null {
+interface ModelSelection {
+  readonly provider: string
+  readonly model: string
+  readonly reasoningEffort?: unknown
+}
+
+export function modelLabel(selection: ModelSelection | undefined): string | null {
   if (selection === undefined) return null
   const effort = selection.reasoningEffort === undefined ? '' : ` · ${String(selection.reasoningEffort)}`
   return `${selection.provider}/${selection.model}${effort}`
+}
+
+export function projectedModelSelection(value: unknown): ModelSelection | undefined {
+  const modelSelection = recordOf(recordOf(value)?.modelSelection)
+  if (modelSelection === null) return undefined
+  const selected = recordOf(modelSelection.pending)
+    ?? recordOf(modelSelection.next)
+    ?? recordOf(modelSelection.lastUsed)
+  if (selected === null
+    || typeof selected.provider !== 'string' || selected.provider === ''
+    || typeof selected.model !== 'string' || selected.model === '') {
+    return undefined
+  }
+  return {
+    provider: selected.provider,
+    model: selected.model,
+    ...selected.reasoningEffort === undefined ? {} : { reasoningEffort: selected.reasoningEffort },
+  }
 }
 
 function json(value: unknown): Response {
@@ -107,6 +132,17 @@ async function snapshotOf(
   }
   const commanderState = root.team.state === 'ready' ? root.team.members.commander : undefined
   const commander = commanderState === undefined ? undefined : ctx.agents.get(SessionId(commanderState.childId))
+  let commanderModel: string | null = null
+  if (commanderState !== undefined) {
+    if (commander !== undefined) {
+      commanderModel = modelLabel(commander.model.current())
+    } else {
+      const query = ctx.get('sessionQuery') as SessionQueryEngine | undefined
+      if (query === undefined) throw new Error('arch-team state requires the Host session query service')
+      using observation = await query.observeSession(SessionId(commanderState.childId), { projectionMode: 'all' })
+      commanderModel = modelLabel(projectedModelSelection(observation.projections?.values))
+    }
+  }
   return {
     role: state.role,
     activeTask: root.activeTask === true,
@@ -114,9 +150,9 @@ async function snapshotOf(
     total: ledger.total(rootId),
     entries: ledger.entries(rootId),
     agents,
-    model: commander === undefined || commanderState === undefined ? null : {
+    model: commanderState === undefined ? null : {
       commander: commanderState.childId,
-      selection: modelLabel(commander.model.current()) ?? '',
+      selection: commanderModel ?? '',
     },
   }
 }

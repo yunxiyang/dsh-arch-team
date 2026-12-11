@@ -1,7 +1,8 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ModelCatalog } from '@deepseek-ai/dsh-api-session-controller/types'
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm/brand'
-import { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId, SessionSeq, type SessionEvent } from '@deepseek-ai/dsh-session'
+import type SessionPersistence from '@deepseek-ai/dsh-session-persistence'
 import type { StateStore } from '../state/store.ts'
 
 export const COMMANDER_MODELS_ROUTE = '/api/dsh-arch-team/commander-models'
@@ -43,7 +44,7 @@ async function commanderOf(
   ctx: Context,
   store: StateStore,
   sessionId: string,
-): Promise<{ readonly agent: NonNullable<ReturnType<Context['agents']['get']>> | undefined; readonly rootId: SessionId }> {
+): Promise<{ readonly agent: NonNullable<ReturnType<Context['agents']['get']>> | undefined }> {
   const id = SessionId(sessionId)
   const state = await store.readStored(id)
   if (state?.role !== 'commander') throw new Error(`Session ${sessionId} is not the team commander`)
@@ -55,7 +56,7 @@ async function commanderOf(
     throw new Error(`Session ${sessionId} is not assigned as the team commander`)
   }
   const agent = ctx.agents.get(id)
-  return { agent, rootId: SessionId(state.rootSessionId) }
+  return { agent }
 }
 
 async function modelCatalog(ctx: Context): Promise<ModelCatalog> {
@@ -64,6 +65,42 @@ async function modelCatalog(ctx: Context): Promise<ModelCatalog> {
   } | undefined
   if (session === undefined) throw new Error('commander model catalog requires the Host session controller')
   return session.modelCatalog()
+}
+
+export async function appendPersistedModelSelection(
+  ctx: Context,
+  sessionId: SessionId,
+  selection: SelectionRequest,
+  signal: AbortSignal,
+): Promise<void> {
+  const selected = {
+    provider: selection.provider,
+    model: selection.model,
+    ...selection.reasoningEffort === undefined
+      ? {}
+      : { reasoningEffort: ReasoningEffortId(selection.reasoningEffort) },
+  }
+  const live = ctx.sessions.get(sessionId)
+  if (live !== undefined) {
+    live.append('model/selection', selected)
+    if (!await ctx.sessions.flush(live)) {
+      throw new Error(`Commander Session ${sessionId} has no persistence writer`)
+    }
+    return
+  }
+  const persistence = ctx.get('sessionPersistence') as SessionPersistence | undefined
+  if (persistence === undefined) throw new Error('commander model selection requires the Host session persistence')
+  await using handle = await persistence.open(sessionId, 'write', { signal })
+  const read = await handle.read(0, undefined, { signal })
+  const last = read.events.at(-1)
+  const event: SessionEvent = {
+    type: 'model/selection',
+    seq: SessionSeq(last === undefined ? 0 : Number(last.seq) + 1),
+    time: Date.now(),
+    data: selected,
+  }
+  await handle.append([event], { signal })
+  await handle.flush({ signal })
 }
 
 function selectionOf(value: unknown): SelectionRequest {
@@ -131,24 +168,8 @@ export function watchCommanderModel(ctx: Context, store: StateStore): void {
         return failure('dsh-arch-team/bad-request', reason instanceof Error ? reason.message : String(reason))
       }
       try {
-        const { agent, rootId } = await commanderOf(ctx, store, selection.sessionId)
-        if (agent === undefined) {
-          const root = ctx.agents.get(rootId)
-          if (root === undefined) throw new Error(`Commander ${selection.sessionId} cannot be restored without the live team architect`)
-          const activation = await ctx.subagents.startActivation({
-            provider: 'spawn',
-            childId: SessionId(selection.sessionId),
-            name: 'commander',
-            label: 'commander',
-            agentPreset: 'arch-team-commander',
-            parent: root,
-            delivery: 'caller',
-            prompt: [{ type: 'text', text: 'Commander model route refresh. No user-visible response is required.' }],
-            signal: request.signal,
-          })
-          throw new Error(`Commander ${activation.childId} restored; select the model again after its wake turn completes`)
-        }
-        if (agent.status !== 'idle') {
+        const { agent } = await commanderOf(ctx, store, selection.sessionId)
+        if (agent !== undefined && agent.status !== 'idle') {
           return failure('dsh-arch-team/commander-busy', 'Commander is running; switch its model after this turn ends')
         }
         const resolved = await ctx.llm.resolveCallConfig({
@@ -165,7 +186,11 @@ export function watchCommanderModel(ctx: Context, store: StateStore): void {
             ? {}
             : { reasoningEffort: ReasoningEffortId(resolved.reasoningEffort) },
         }
-        agent.model.select(selected)
+        if (agent === undefined) {
+          await appendPersistedModelSelection(ctx, SessionId(selection.sessionId), selection, request.signal)
+        } else {
+          agent.model.select(selected)
+        }
         return json({ ok: true, value: { selected } })
       } catch (reason) {
         return failure('dsh-arch-team/model-select-failed', reason instanceof Error ? reason.message : String(reason))
