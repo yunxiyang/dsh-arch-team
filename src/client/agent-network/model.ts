@@ -46,6 +46,7 @@ export interface AgentNetworkLiveState {
   model?: {
     commander: string
     selection: string
+    customPicker: boolean
   } | null | undefined
 }
 

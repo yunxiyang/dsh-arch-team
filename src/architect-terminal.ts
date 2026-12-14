@@ -6,11 +6,10 @@ import {
 } from '@deepseek-ai/dsh-llm'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import {
-  appendPluginRecord,
-  pluginRecordOf,
   type EpochHeader,
   type Session,
 } from '@deepseek-ai/dsh-session'
+import { appendPluginRecord, pluginRecordOf } from '@deepseek-ai/dsh-session-store'
 import { z } from 'zod'
 
 export const architectTerminalKinds = [

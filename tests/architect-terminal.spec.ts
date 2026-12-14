@@ -4,7 +4,9 @@ import {
   createAssistantMessage,
   createUserMessage,
 } from '@deepseek-ai/dsh-llm'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { checkSessionLog, SessionId } from '@deepseek-ai/dsh-session'
+import { ArraySessionData, type SessionDataService } from '@deepseek-ai/dsh-session-data'
+import { Session } from '@deepseek-ai/dsh-session-store'
 import { describe, expect, it } from 'vitest'
 import {
   actionContent,
@@ -27,6 +29,15 @@ function agentWith(session: Session): Agent {
       select: () => undefined,
     },
   } as unknown as Agent
+}
+
+function createSession(id: string): Session {
+  const sessionId = SessionId(id)
+  const data = new ArraySessionData(
+    checkSessionLog(sessionId, undefined, undefined, undefined, 'snapshot'),
+    {} as SessionDataService,
+  )
+  return Session.fromData(data, { mode: 'create' })
 }
 
 function decision(overrides: Partial<ArchitectRecoveryDecision> = {}): ArchitectRecoveryDecision {
@@ -239,7 +250,7 @@ describe('architect terminal contract', () => {
   })
 
   it('records one terminal intent per turn and appends a non-model display after turn end', () => {
-    const session = Session.create(SessionId('terminal-record'))
+    const session = createSession('terminal-record')
     session.append('turn/start', { turn: 1 })
     session.append('step/start', { turn: 1, step: 1 })
     session.append('assistant/message', {
@@ -278,7 +289,7 @@ describe('architect terminal contract', () => {
   })
 
   it('keeps recovery messages distinct from real user input', () => {
-    const session = Session.create(SessionId('terminal-message'))
+    const session = createSession('terminal-message')
     const message = createUserMessage({
       content: [{ type: 'text', text: 'classify' }],
       source: {

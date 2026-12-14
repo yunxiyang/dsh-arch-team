@@ -1,9 +1,9 @@
 import { SessionSeq } from "@deepseek-ai/dsh-session";
+import { Agent } from "@deepseek-ai/dsh-agent";
 import { CompactionResult, CompactionTrigger } from "@deepseek-ai/dsh-compaction";
 import z from "@deepseek-ai/schemastery";
 import { BasicCompactionConfig, BasicCompactionEngine } from "@deepseek-ai/dsh-compaction-basic";
 import { Context } from "@deepseek-ai/cordis";
-import { Agent } from "@deepseek-ai/dsh-agent";
 interface ArchitectCompactionConfig extends BasicCompactionConfig {
   readonly dedupWindow?: number;
 }

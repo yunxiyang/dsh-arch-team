@@ -329,7 +329,7 @@ function usageSum(left: TokenUsage | undefined, right: TokenUsage | undefined): 
 
 function finishError(finish: FinishReason): Error | undefined {
   if (finish.kind === 'error' || finish.kind === 'aborted') {
-    return new LlmError(finish.failure.message, finish.failure.code, finish.failure)
+    return LlmError.fromFailure(finish.failure)
   }
   if (finish.kind === 'max-tokens') return new Error('architect compaction model output reached max tokens')
   return undefined

@@ -40,16 +40,21 @@ function liveStateOf(value: unknown): AgentNetworkLiveState | null {
     })
   }
   const model = recordOf(state.model)
+  const normalizedModel = model === null
+    ? null
+    : typeof model.commander === 'string' && typeof model.selection === 'string'
+      ? {
+          commander: model.commander,
+          selection: model.selection,
+          customPicker: model.customPicker !== false,
+        }
+      : null
   return {
     activeTask: state.activeTask === true,
     waitingUser: state.waitingUser === true,
     entries,
     agents: normalizedAgents,
-    model: model === null
-      ? null
-      : typeof model.commander === 'string' && typeof model.selection === 'string'
-        ? { commander: model.commander, selection: model.selection }
-        : null,
+    model: normalizedModel,
   }
 }
 

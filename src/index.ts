@@ -17,17 +17,23 @@ import { installTeamTools } from './tools.ts'
 import { Supervisor } from './supervisor.ts'
 import { specialistRoles } from './state/schema.ts'
 import { filterIgnoredSettlements, hasBusinessInput, partitionWaitingInput } from './waiting-user.ts'
-import { claimDeferredTeamModel, syncTeamMemberModel } from './team-model.ts'
+import {
+  claimDeferredTeamModel,
+  syncTeamMemberModel,
+  syncTeamMemberModelAtTurnStart,
+} from './team-model.ts'
+import { usesNativeTeamModelSelection } from './runtime-version.ts'
 
 export const name = 'arch-team'
 export const inject = ['agents', 'agentPresets', 'agentTeams', 'commands', 'llm', 'sessionPersistence', 'sessionProjections', 'sessionQuery', 'sessions', 'storageDomain', 'subagents', 'systemPrompt', 'tools', 'userQuestions', 'workspaceRegistry']
 
 export async function apply(ctx: Context): Promise<void> {
+  const nativeModelSelection = usesNativeTeamModelSelection()
   const store = await StateStore.open(ctx)
   const team = new TeamService(ctx, store)
   const ledger = new LedgerService(store)
   watchSubagentCompact(ctx, store)
-  watchCommanderModel(ctx, store)
+  if (!nativeModelSelection) watchCommanderModel(ctx, store)
   const interactionsRef: { current?: Interactions } = {}
   const supervisor = new Supervisor(
     ctx,
@@ -41,7 +47,13 @@ export async function apply(ctx: Context): Promise<void> {
   const interactions = new Interactions(ctx, store, team, ledger, rootId => supervisor.stopTeam(rootId))
   interactionsRef.current = interactions
   const cacheGuard = new CacheGuard(ctx)
-  watchLedgerState(ctx, store, ledger, sessionId => supervisor.forceReset(SessionId(sessionId)))
+  watchLedgerState(
+    ctx,
+    store,
+    ledger,
+    sessionId => supervisor.forceReset(SessionId(sessionId)),
+    nativeModelSelection,
+  )
   supervisor.start()
   const disposers = new Map<Agent, () => void>()
   const selectedPresets = new WeakMap<Agent, string>()
@@ -100,6 +112,36 @@ export async function apply(ctx: Context): Promise<void> {
   ctx.on('agent/status', ({ status }) => {
     if (status === 'idle') supervisor.request()
   })
+  if (nativeModelSelection) {
+    ctx.on('agent/status', ({ agent, status }) => {
+      if (status !== 'running' || presetProjection === undefined) return
+      const role = roleForPreset(declaredPreset(agent))
+      if (role === undefined || role === 'architect' || role === 'commander') return
+      const actor = store.read(agent.session)
+      const root = actor === null ? null : store.read(SessionId(actor.rootSessionId))
+      const commanderState = root?.role === 'architect' && root.team.state === 'ready'
+        ? root.team.members.commander
+        : undefined
+      if (commanderState === undefined) return
+      const commander = ctx.agents.get(SessionId(commanderState.childId))
+      if (commander !== undefined) syncTeamMemberModelAtTurnStart(agent, commander)
+    })
+    ctx.on('session/event', (session, event) => {
+      if (event.type !== 'model/selection') return
+      const commander = ctx.agents.get(session.id)
+      if (commander === undefined) return
+      const actor = store.read(session)
+      if (actor?.role !== 'commander') return
+      const root = store.read(SessionId(actor.rootSessionId))
+      if (root?.role !== 'architect' || root.team.state !== 'ready') return
+      for (const role of specialistRoles) {
+        const childId = root.team.members[role]?.childId
+        if (childId === undefined) continue
+        const member = ctx.agents.get(SessionId(childId))
+        if (member !== undefined) syncTeamMemberModel(member, commander)
+      }
+    })
+  }
   ctx.on('workspace/session-stop', ({ sessionId }) => supervisor.stopSession(SessionId(sessionId)))
   ctx.on('agent-preset/selected', (sessionId, preset) => {
     const agent = ctx.agents.get(sessionId)
@@ -126,7 +168,11 @@ export async function apply(ctx: Context): Promise<void> {
     const firstTurn = ctx.agents.turnBoundaryOf(agent.session).lastTurn === 0
     await alignComposition(agent)
     const role = configure(agent)
-    if (role !== undefined && role !== 'architect' && role !== 'commander' && step === 1) {
+    if (!nativeModelSelection
+      && role !== undefined
+      && role !== 'architect'
+      && role !== 'commander'
+      && step === 1) {
       const actor = store.read(agent.session)
       const root = actor === null ? null : store.read(SessionId(actor.rootSessionId))
       const commanderState = root?.role === 'architect' && root.team.state === 'ready'
@@ -139,13 +185,11 @@ export async function apply(ctx: Context): Promise<void> {
       }
     }
     const modelSelection = agent.model.current()
-    if (messages.length > 0) ctx.logger.info(`arch-team pre-step: Session ${agent.id}, declared=${String(declaredPreset(agent))}, composed=${String(ctx.agentPresets.composedPreset(agent.ctx))}, role=${String(role)}, installed=${String(disposers.has(agent))}, tools=${ctx.tools.definitions(agent).map(tool => tool.name).filter(name => name.startsWith('team_')).join(',')}`)
+    if (messages.length > 0) ctx.logger.info(`arch-team pre-step: Session ${agent.id}, declared=${String(declaredPreset(agent))}, composed=${String(ctx.agentPresets.composedPreset(agent.ctx))}, role=${String(role)}, installed=${String(disposers.has(agent))}, tools=${ctx.tools.getAll(agent).map(tool => tool.name).filter(name => name.startsWith('team_')).join(',')}`)
     if (role) assertConfigured(agent, role)
     if (role) {
       if (modelSelection === undefined) throw new Error(`Session ${agent.id}: role ${role} has no model selection`)
-      const resolved = await ctx.tools.resolve({ agent, modelSelection, signal })
-      const toolSetNames = [...resolved.view(agent).keys()]
-      resolved.dispose()
+      const toolSetNames = ctx.tools.getAll(agent).map(tool => tool.name)
       if (!toolSetNames.includes('team_status')) {
         throw new Error(`Session ${agent.id}: role ${role} is installed but the step tool set is missing team_status (${toolSetNames.join(', ') || 'empty'})`)
       }

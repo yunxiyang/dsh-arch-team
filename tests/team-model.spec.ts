@@ -1,7 +1,12 @@
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { ReasoningEffortId } from '@deepseek-ai/dsh-llm/brand'
+import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import { describe, expect, it, vi } from 'vitest'
-import { claimDeferredTeamModel, syncTeamMemberModel, teamModelOf } from '../src/team-model.ts'
+import {
+  claimDeferredTeamModel,
+  syncTeamMemberModel,
+  syncTeamMemberModelAtTurnStart,
+  teamModelOf,
+} from '../src/team-model.ts'
 import { presetFollowsCommanderModel } from '../src/team-model-roles.ts'
 
 function agent(status: 'idle' | 'running', provider = 'deepseek-official', model = 'member-model'): {
@@ -56,6 +61,16 @@ describe('team model route', () => {
   it('claims a bus-delayed route selection at the next member turn', () => {
     const member = agent('idle')
     expect(claimDeferredTeamModel(member.agent, commander)).toBe(true)
+    expect(member.select).toHaveBeenCalledWith({
+      provider: 'deepseek-official',
+      model: 'commander-model',
+      reasoningEffort: ReasoningEffortId('high'),
+    })
+  })
+
+  it('applies the commander route at a running turn boundary', () => {
+    const member = agent('running')
+    expect(syncTeamMemberModelAtTurnStart(member.agent, commander)).toBe(true)
     expect(member.select).toHaveBeenCalledWith({
       provider: 'deepseek-official',
       model: 'commander-model',

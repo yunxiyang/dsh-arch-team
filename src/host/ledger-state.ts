@@ -35,6 +35,7 @@ interface LedgerSnapshot {
   model: {
     commander: string
     selection: string
+    customPicker: boolean
   } | null
 }
 
@@ -104,6 +105,7 @@ async function snapshotOf(
   store: StateStore,
   ledger: LedgerService,
   sessionId: string,
+  nativeModelSelection: boolean,
 ): Promise<LedgerSnapshot> {
   const state = await store.readStored(SessionId(sessionId))
   if (state === null) throw new Error(`Session ${sessionId}: arch-team state is unavailable`)
@@ -153,6 +155,7 @@ async function snapshotOf(
     model: commanderState === undefined ? null : {
       commander: commanderState.childId,
       selection: commanderModel ?? '',
+      customPicker: !nativeModelSelection,
     },
   }
 }
@@ -162,6 +165,7 @@ export function watchLedgerState(
   store: StateStore,
   ledger: LedgerService,
   forceReset: (sessionId: string) => Promise<void>,
+  nativeModelSelection: boolean,
 ): void {
   ctx.inject(['connection'], c => {
     registerPostRoute(c, c.get('connection') as ConnectionHostFace | undefined, LEDGER_STATE_ROUTE, async (request) => {
@@ -175,7 +179,10 @@ export function watchLedgerState(
         return error('dsh-arch-team/bad-request', 'missing sessionId')
       }
       try {
-        return json({ ok: true, value: await snapshotOf(ctx, store, ledger, sessionId) })
+        return json({
+          ok: true,
+          value: await snapshotOf(ctx, store, ledger, sessionId, nativeModelSelection),
+        })
       } catch (reason) {
         return error('dsh-arch-team/state-unavailable', reason instanceof Error ? reason.message : String(reason))
       }
@@ -192,7 +199,10 @@ export function watchLedgerState(
       }
       try {
         await forceReset(sessionId)
-        return json({ ok: true, value: await snapshotOf(ctx, store, ledger, sessionId) })
+        return json({
+          ok: true,
+          value: await snapshotOf(ctx, store, ledger, sessionId, nativeModelSelection),
+        })
       } catch (reason) {
         return error('dsh-arch-team/reset-failed', reason instanceof Error ? reason.message : String(reason))
       }

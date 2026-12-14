@@ -1,6 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
-import type { ModelCatalog } from '@deepseek-ai/dsh-api-session-controller/types'
-import { ReasoningEffortId } from '@deepseek-ai/dsh-llm/brand'
+import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import { SessionId, SessionSeq, type SessionEvent } from '@deepseek-ai/dsh-session'
 import type SessionPersistence from '@deepseek-ai/dsh-session-persistence'
 import type { StateStore } from '../state/store.ts'
@@ -24,6 +23,18 @@ interface SelectionRequest {
   readonly provider: string
   readonly model: string
   readonly reasoningEffort?: string
+}
+
+interface ModelCatalog {
+  readonly groups: readonly {
+    readonly id: string
+    readonly name: string
+    readonly models: readonly {
+      readonly id: string
+      readonly name: string
+      readonly reasoning?: Awaited<ReturnType<Context['llm']['resolveModelInfo']>>['reasoning']
+    }[]
+  }[]
 }
 
 function json(value: unknown): Response {
@@ -60,11 +71,20 @@ async function commanderOf(
 }
 
 async function modelCatalog(ctx: Context): Promise<ModelCatalog> {
-  const session = ctx.get('sessionController') as {
-    modelCatalog(): Promise<ModelCatalog>
-  } | undefined
-  if (session === undefined) throw new Error('commander model catalog requires the Host session controller')
-  return session.modelCatalog()
+  const groups: ModelCatalog['groups'][number][] = []
+  for (const provider of ctx.llm.listProviders()) {
+    const listed = await ctx.llm.listModels(provider.id)
+    const models = await Promise.all(listed.map(async model => {
+      const resolved = await ctx.llm.resolveModelInfo(provider.id, model.id)
+      return {
+        id: model.id,
+        name: model.name,
+        ...resolved.reasoning === undefined ? {} : { reasoning: resolved.reasoning },
+      }
+    }))
+    groups.push({ id: provider.id, name: provider.name, models })
+  }
+  return { groups }
 }
 
 export async function appendPersistedModelSelection(

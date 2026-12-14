@@ -74,8 +74,7 @@ function fixture(input: {
     session,
     ctx: {
       tools: {
-        resolve: async () => ({ dispose: vi.fn() }),
-        schemas: () => currentTools,
+        getAll: () => currentTools,
       },
       systemPrompt: {
         assemble: async () => ({

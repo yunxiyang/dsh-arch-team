@@ -643,7 +643,7 @@ export class Interactions {
 
   private assertFinish(finish: FinishReason): void {
     if (finish.kind === 'error' || finish.kind === 'aborted') {
-      throw new LlmError(finish.failure.message, finish.failure.code, finish.failure)
+      throw LlmError.fromFailure(finish.failure)
     }
     if (finish.kind === 'max-tokens') throw new TeamError('终止意图恢复输出达到 token 上限。', 'ARCH_TERMINAL_RESPONSE')
   }

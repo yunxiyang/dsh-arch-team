@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
-import type { Agent, ModelSelection, PreStepDecision } from '@deepseek-ai/dsh-agent'
+import { assembleContextFor, type Agent, type ModelSelection, type PreStepDecision } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-compaction'
 import { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import type { UserMessage } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-tools'
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import type {} from '@deepseek-ai/dsh-user-questions'
 import { appendUserDisplay } from '../architect-terminal.ts'
 import type { Role } from '../roles.ts'
@@ -178,28 +179,23 @@ export class CacheGuard {
     selection: Readonly<ModelSelection>,
     signal: AbortSignal,
   ): Promise<Fingerprint> {
-    const toolSet = await agent.ctx.tools.resolve({ agent, modelSelection: selection, signal })
-    try {
-      const assembly = await agent.ctx.systemPrompt.assemble({
-        agent,
-        modelSelection: selection,
-        toolSet,
-        signal,
-      })
-      return fingerprintOf({
-        config: {
-          provider: selection.provider,
-          model: selection.model,
-          reasoningEffort: selection.reasoningEffort,
-          maxTokens: agent.session.requestHeader()?.config.maxTokens,
-        },
-        system: renderPrompt(assembly),
-        tools: orderedTools(agent.ctx.tools.schemas(agent, toolSet)),
-        toolHistory: agent.session.toolHistory(),
-      })
-    } finally {
-      toolSet.dispose()
-    }
+    const toolStep = ToolStep.capture(agent.ctx.tools, agent)
+    const assembly = await agent.ctx.systemPrompt.assemble({
+      ...assembleContextFor(agent, signal),
+      modelSelection: selection,
+      toolStep,
+    })
+    return fingerprintOf({
+      config: {
+        provider: selection.provider,
+        model: selection.model,
+        reasoningEffort: selection.reasoningEffort,
+        maxTokens: agent.session.requestHeader()?.config.maxTokens,
+      },
+      system: renderPrompt(assembly),
+      tools: orderedTools(assembly.tools),
+      toolHistory: agent.session.toolHistory(),
+    })
   }
 
   private deferCompaction(agent: Agent, messages: readonly UserMessage[]): void {

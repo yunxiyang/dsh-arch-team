@@ -162,7 +162,8 @@ export function CommanderModelPicker({ model, commanderSessionId, currentSession
     ? null
     : { sessionId: commanderSessionId, selection: '' })
   const selected = selectedOf(commander?.selection)
-  const visible = (model !== null && model !== undefined) || currentSessionId === commanderSessionId
+  const visible = model?.customPicker !== false
+    && ((model !== null && model !== undefined) || currentSessionId === commanderSessionId)
   if (!visible) return null
 
   const load = async (): Promise<void> => {
