@@ -162,8 +162,11 @@ operations -> operator
 
 ```text
 delegate
+member_supplement
 member_stop
 ```
+
+`member_supplement` 只在目标成员当前存在开放 `task` 时使用。它把补充要求作为 steer 消息送到成员，不产生新的 `task`，不改变账本。成员正在等待 `member_reply` 时，先回答它的问题，需要补充的信息可以直接写进答复。
 
 `member_stop` 是指挥官对单个直属成员的打断，不是新的业务消息类型。成员当前分派过期或方向错误时，指挥官通过它取消成员 loop、取消等待中的问题，并结清 commander↔member 的 `task/question`；其他成员和架构师的 `work` 不受影响。停止不启动新 turn，也不要求成员补交报告。
 

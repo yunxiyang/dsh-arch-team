@@ -65,14 +65,28 @@ describe('report tool boundaries', () => {
     }
   })
 
+  it('exposes member_supplement only to the commander', () => {
+    const commander = toolsFor('commander').find(tool => tool.name === 'member_supplement')
+    expect(commander?.description).toContain('当前分派')
+    expect(commander?.description).toContain('不改变账本')
+    for (const role of ['architect', 'explorer', 'searcher', 'executor', 'reviewer', 'operator'] as const) {
+      expect(toolsFor(role).map(tool => tool.name)).not.toContain('member_supplement')
+    }
+  })
+
   it('keeps role prompts on the same report tool boundaries', () => {
     expect(roleInstructions.architect).toContain('report_architect_result')
     expect(roleInstructions.commander).toContain('report_architect_result')
     expect(roleInstructions.commander).toContain('report_commander_result')
+    expect(roleInstructions.commander).toContain('member_supplement')
     expect(roleInstructions.commander).toContain('## 本轮成员分工')
     expect(roleInstructions.explorer).toContain('report_commander_result')
+    expect(roleInstructions.explorer).toContain('supplement')
     expect(roleInstructions.executor).toContain('report_commander_failure')
+    expect(roleInstructions.executor).toContain('supplement')
     expect(roleInstructions.reviewer).toContain('report_commander_msg')
+    expect(roleInstructions.reviewer).toContain('supplement')
     expect(roleInstructions.operator).toContain('report_commander_failure')
+    expect(roleInstructions.operator).toContain('supplement')
   })
 })

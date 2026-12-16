@@ -160,6 +160,13 @@ export function installTeamTools(agent: Agent, role: Role, interactions: Interac
         render: (_args, value) => json(value) },
       execute: (args, exec) => interactions.delegate(exec, args),
     }), defineTool({
+      name: 'member_supplement',
+      description: '在当前分派内给指定成员补充信息。目标成员已有未结束的分派且没有等待 member_reply 的问题时使用；content 是完整补充内容，它并入当前 task，不建立新分派，不改变账本。成员正在等待回答时先用 member_reply 回答，需要补充的信息可直接写进答复。',
+      parameters: { target: { ...text, enum: specialistRoles, required: true },
+        content: { ...text, required: true } },
+      output: { schema: accepted, render: (_args, value) => json(value) },
+      execute: (args, exec) => interactions.supplementMember(exec, args),
+    }), defineTool({
       name: 'member_reply',
       description: '回复指定成员正在等待的问题，答复直接完成该成员的原工具调用。',
       parameters: { target: { ...text, enum: specialistRoles, required: true }, content: { ...text, required: true } },

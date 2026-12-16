@@ -274,6 +274,38 @@ export class Interactions {
     return { accepted: true as const, target: input.target }
   }
 
+  async supplementMember(exec: ToolRunContext, input: { target: MemberRole; content: string }) {
+    if (!exec.agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
+    const content = input.content.trim()
+    if (content === '') throw new TeamError('member_supplement 需要补充正文。', 'ARCH_BAD_CALL')
+    const team = await this.teams.contextOf(exec.agent)
+    if (team.role !== 'commander') throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
+    this.assertActive(team)
+    if (input.target === 'commander') {
+      throw new TeamError(`member_supplement 被拒绝：请选择 ${specialistRoles.join('、')}。`, 'ARCH_BAD_REFERENCE')
+    }
+    const member = this.member(team, input.target)
+    const target = SessionId(member.childId)
+    if (this.isMemberStopping(team.rootId, target)) {
+      throw new TeamError(`${input.target} 正在停止，请等待停止完成后再补充。`, 'ARCH_MEMBER_STOPPING')
+    }
+    if (this.ledger.balance(team.rootId, input.target, 'commander', 'task') <= 0) {
+      throw new TeamError(
+        `member_supplement 被拒绝：commander 当前没有交给 ${input.target} 未结束的分派。请先使用 delegate。`,
+        'ARCH_LEDGER_NO_DEBT',
+      )
+    }
+    if (this.questions.has(target)
+      || this.ledger.balance(team.rootId, 'commander', input.target, 'question') > 0) {
+      throw new TeamError(
+        `member_supplement 被拒绝：${input.target} 正在等待 member_reply。请先回答它的问题；需要补充的信息可直接写进答复。`,
+        'ARCH_QUESTION_OPEN',
+      )
+    }
+    await this.sendText(exec.agent, target, `Team supplement\n\n${content}`, exec.signal)
+    return { accepted: true as const }
+  }
+
   async stopMember(exec: ToolRunContext, input: { target: MemberRole; reason: string }) {
     if (!exec.agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
     const team = await this.teams.contextOf(exec.agent)
