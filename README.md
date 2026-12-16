@@ -4,7 +4,7 @@
 
 ## 本地开发
 
-插件状态使用 DSH 提供的 `storage-domain` 独立保存。每个参与 Session 对应 `arch_team` 领域中的一条 `sessions` 记录，写入由领域后端确认后才完成。插件不需要修改 DSH 宿主源码，也不依赖宿主的 Session 扩展事件写入接口。
+插件状态和全局角色提示词覆盖使用 DSH 提供的 `storage-domain` 独立保存。每个参与 Session 对应 `arch_team` 领域中的一条 `sessions` 记录，写入由领域后端确认后才完成。插件不需要修改 DSH 宿主源码，也不依赖宿主的 Session 扩展事件写入接口。
 
 本地开发和测试仍使用同级 `deepseek-harness` 源码提供类型、测试夹具和构建依赖。Desktop profile 由宿主提供 `storage-domain` 及其后端，插件只打开自己的领域并管理句柄生命周期。
 
@@ -28,6 +28,10 @@ pnpm dsh --profile arch-team-web --host 127.0.0.1 --port 0 --no-open
 探索者可编辑 Markdown、MDX、reStructuredText、AsciiDoc 和文本文件。检索员只使用 `web_fetch` 读取明确 URL，并围绕问题完成证据筛选、来源比较、冲突处理和资料分析。执行者可编辑源码及单元测试。审查官的写入范围采用功能测试目录或文件命名，例如 `tests/functional/` 和 `example.e2e.ts`。执行者、审查官使用 `run_checks` 在宿主只读沙箱中执行检查。操作员可读取和检索工作区，并使用 shell 操作运行环境；它不提供 `write`、`edit` 或 `run_checks`。
 
 所有 `arch-team-*` 角色 preset 都挂载与标准 preset 一致的上下文压缩组：`compaction-basic`、`command-compact` 和 `tool-result-pruner`。模型路由仍继承架构师当前选择，不在角色 preset 中重复配置。
+
+## 角色提示词
+
+架构师、指挥官、探索者、检索员、执行者、审查官和操作员的会话顶部都有「提示词」页签。可以查看默认提示词、当前生效提示词和自动保存的本地草稿，并把修改保存为当前角色的全局覆盖值；保存后对所有团队会话中的同一角色生效。各角色分别保存，草稿也按角色共享。
 
 ## 右侧栏 Agent 网络
 

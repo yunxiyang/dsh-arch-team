@@ -5,9 +5,15 @@ import type {} from '@deepseek-ai/dsh-fs'
 import type {} from '@deepseek-ai/dsh-working-directory'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import type {} from '@deepseek-ai/dsh-tools'
-import { memberRoles, specialistRoles, type MemberRole, type SpecialistRole } from './state/schema.ts'
+import {
+  specialistRoles,
+  teamRoles,
+  type RolePromptOverrides,
+  type SpecialistRole,
+  type TeamRole,
+} from './state/schema.ts'
 
-export type Role = 'architect' | MemberRole
+export type Role = TeamRole
 const professional = specialistRoles
 const fileTools = ['read', 'glob', 'grep', 'write', 'edit']
 
@@ -345,11 +351,18 @@ export function presetId(role: Role): string {
 }
 
 export function roleForPreset(preset: string | null | undefined): Role | undefined {
-  const roles = ['architect', ...memberRoles] as const
-  return roles.find(role => presetId(role) === preset)
+  return teamRoles.find(role => presetId(role) === preset)
 }
 
-export function installRole(agent: Agent, role: Role): () => void {
+export function roleInstructionFor(overrides: RolePromptOverrides | null | undefined, role: Role): string {
+  return overrides?.[role] ?? roleInstructions[role]
+}
+
+export function installRole(
+  agent: Agent,
+  role: Role,
+  instruction: string | (() => string) = roleInstructions[role],
+): () => void {
   const isProfessional = professional.some(value => value === role)
   // Coordinator roles expose only the plugin's team tools. Specialists retain
   // the host tools declared by their preset and receive the role-specific
@@ -387,7 +400,7 @@ export function installRole(agent: Agent, role: Role): () => void {
     name: 'arch-team-role',
     order: 9000,
     interpolate: false,
-    text: roleInstructions[role],
+    text: instruction,
   })
   return () => {
     removePrompt()

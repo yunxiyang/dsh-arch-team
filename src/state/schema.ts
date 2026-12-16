@@ -7,6 +7,11 @@ export type SpecialistRole = (typeof specialistRoles)[number]
 export const memberRoles = ['commander', ...specialistRoles] as const
 export const memberRoleSchema = z.enum(memberRoles)
 export type MemberRole = z.infer<typeof memberRoleSchema>
+export const teamRoles = ['architect', ...memberRoles] as const
+export const teamRoleSchema = z.enum(teamRoles)
+export type TeamRole = z.infer<typeof teamRoleSchema>
+export const rolePromptOverridesSchema = z.partialRecord(teamRoleSchema, z.string())
+export type RolePromptOverrides = z.infer<typeof rolePromptOverridesSchema>
 
 export const architectHandoffKinds = ['work', 'supplement', 'ask', 'reply'] as const
 export const commanderHandoffKinds = ['ask', 'reply'] as const
@@ -106,6 +111,10 @@ export const archTeamDomainSpec = defineDomain({
   name: 'arch_team',
   version: 1,
   layout: 'per-record',
+  global: {
+    schema: rolePromptOverridesSchema,
+    initial: {},
+  },
   tables: {
     sessions: domainTable<SessionId, Snapshot>(snapshotSchema),
     ledgers: domainTable<SessionId, Ledger>(ledgerSchema),

@@ -1,7 +1,16 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import type { Domain, KvTable } from '@deepseek-ai/dsh-storage-domain'
-import { archTeamDomainSpec, ledgerSchema, snapshotSchema, type Ledger, type Snapshot } from './schema.ts'
+import {
+  archTeamDomainSpec,
+  ledgerSchema,
+  rolePromptOverridesSchema,
+  snapshotSchema,
+  type Ledger,
+  type RolePromptOverrides,
+  type Snapshot,
+  type TeamRole,
+} from './schema.ts'
 
 type Change = (previous: Snapshot | null) => Snapshot
 type LedgerChange = (previous: Ledger | null) => Ledger
@@ -13,15 +22,17 @@ function sessionIdOf(session: SessionRef): SessionId {
 
 export class StateStore {
   private readonly locks = new Map<SessionId, Promise<void>>()
+  private globalWriteChain: Promise<void> = Promise.resolve()
   private constructor(
     private readonly domain: Domain<typeof archTeamDomainSpec>,
     private readonly table: KvTable<SessionId, Snapshot>,
     private readonly ledgerTable: KvTable<SessionId, Ledger>,
+    private readonly global: Domain<typeof archTeamDomainSpec>['global'],
   ) {}
 
   static async open(ctx: Pick<Context, 'storageDomain'>): Promise<StateStore> {
     const domain = await ctx.storageDomain.open(archTeamDomainSpec)
-    return new StateStore(domain, domain.table('sessions'), domain.table('ledgers'))
+    return new StateStore(domain, domain.table('sessions'), domain.table('ledgers'), domain.global)
   }
 
   withTeamLock<T>(rootId: SessionId, run: (tx: {
@@ -54,6 +65,23 @@ export class StateStore {
 
   readLedger(rootId: SessionId): Ledger | null {
     return this.ledgerTable.get(rootId) ?? null
+  }
+
+  rolePromptOverrides(): RolePromptOverrides {
+    return this.global.get()
+  }
+
+  updateRolePrompt(role: TeamRole, prompt: string | null): Promise<RolePromptOverrides> {
+    const result = this.globalWriteChain.then(async () => {
+      const next = { ...this.rolePromptOverrides() }
+      if (prompt === null) delete next[role]
+      else next[role] = prompt
+      const parsed = rolePromptOverridesSchema.parse(next)
+      await this.global.set(parsed)
+      return parsed
+    })
+    this.globalWriteChain = result.then(() => undefined, () => undefined)
+    return result
   }
 
   async create(session: Session | SessionId, build: (previous: null) => Snapshot): Promise<Snapshot> {

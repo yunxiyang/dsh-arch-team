@@ -3,6 +3,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { MarkdownText, type MarkdownLabels } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {} from '@deepseek-ai/dsh-client-ui-commands/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type { ConversationNodeDefinition } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
@@ -14,6 +15,7 @@ import {
   parseCommanderReportText,
   type CommanderReport,
 } from './agent-network/commander-report.ts'
+import { installRolePromptView, type RolePromptClientContext } from './role-prompt.tsx'
 import { TeamRecoveryAction } from './team-recovery.tsx'
 
 export { AgentNetworkCard } from './agent-network/card.tsx'
@@ -107,7 +109,7 @@ interface CommanderReportViewProps {
 
 export const name = 'arch-team-agent-network'
 
-export const inject = ['commandUi', 'sessions', 'slots', 'sidebarRightTabs', 'uiConversation']
+export const inject = ['commandUi', 'sessions', 'slots', 'sidebarRightTabs', 'uiConversation', 'uiSession']
 
 interface ClientContext extends Context {
   slots: {
@@ -363,6 +365,7 @@ function installStyles(): () => void {
 export function apply(raw: Context): void {
   const ctx = raw as ClientContext
   ctx.effect(installStyles, 'arch-team-agent-network: styles')
+  ctx.effect(() => installRolePromptView(ctx as unknown as RolePromptClientContext), 'arch-team-role-prompt: view')
   ctx.effect(() => ctx.uiConversation.events.register(terminalDisplayDefinition), 'arch-team-terminal-display: node')
   ctx.effect(
     () => ctx.uiConversation.events.register(commanderReportDefinition),

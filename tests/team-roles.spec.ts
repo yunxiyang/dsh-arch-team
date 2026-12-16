@@ -1,10 +1,21 @@
 import { describe, expect, it } from 'vitest'
-import { deliveryOwners, snapshotSchema, specialistRoles } from '../src/state/schema.ts'
+import {
+  deliveryOwners,
+  rolePromptOverridesSchema,
+  snapshotSchema,
+  specialistRoles,
+  teamRoles,
+} from '../src/state/schema.ts'
 
 describe('fixed team roles', () => {
   it('keeps searcher as a fixed specialist with the research delivery', () => {
     expect(specialistRoles).toEqual(['explorer', 'searcher', 'executor', 'reviewer', 'operator'])
     expect(deliveryOwners.research).toBe('searcher')
+  })
+
+  it('keeps global prompt overrides for every fixed role', () => {
+    const values = Object.fromEntries(teamRoles.map(role => [role, `${role} custom`]))
+    expect(rolePromptOverridesSchema.parse(values)).toEqual(values)
   })
 
   it('rejects a ready team that omits searcher', () => {
