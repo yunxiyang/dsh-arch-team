@@ -29,6 +29,9 @@ export const name = 'arch-team'
 export const inject = ['agents', 'agentPresets', 'agentTeams', 'commands', 'llm', 'sessionPersistence', 'sessionProjections', 'sessionQuery', 'sessions', 'storageDomain', 'subagents', 'systemPrompt', 'tools', 'userQuestions', 'workspaceRegistry']
 
 export async function apply(ctx: Context): Promise<void> {
+  const { agentPresetProjectionDefinition } = await import('@deepseek-ai/dsh-agent-preset-registry')
+  const presetProjection = await ctx.sessionProjections.register(agentPresetProjectionDefinition)
+  const replayProjection = await ctx.sessionProjections.register(replayContextProjectionDefinition)
   const nativeModelSelection = usesNativeTeamModelSelection()
   const store = await StateStore.open(ctx)
   const team = new TeamService(ctx, store)
@@ -48,7 +51,7 @@ export async function apply(ctx: Context): Promise<void> {
   )
   const interactions = new Interactions(ctx, store, team, ledger, rootId => supervisor.stopTeam(rootId))
   interactionsRef.current = interactions
-  const cacheGuard = new CacheGuard(ctx)
+  const cacheGuard = new CacheGuard(ctx, session => replayProjection.stateOf(session).totalTokens)
   watchLedgerState(
     ctx,
     store,
@@ -60,7 +63,6 @@ export async function apply(ctx: Context): Promise<void> {
   const disposers = new Map<Agent, () => void>()
   const selectedPresets = new WeakMap<Agent, string>()
   const observedPresets = new WeakMap<Agent, string | null>()
-  let presetProjection!: { stateOf(session: Agent['session']): string | null }
 
   function updateObservedPreset(agent: Agent): string | null {
     const value = presetProjection.stateOf(agent.session)
@@ -285,9 +287,6 @@ export async function apply(ctx: Context): Promise<void> {
     for (const dispose of disposers.values()) dispose()
     disposers.clear()
   })
-  const { agentPresetProjectionDefinition } = await import('@deepseek-ai/dsh-agent-preset-registry')
-  presetProjection = await ctx.sessionProjections.register(agentPresetProjectionDefinition)
-  await ctx.sessionProjections.register(replayContextProjectionDefinition)
   for (const agent of ctx.agents.list()) configure(agent)
   supervisor.request()
   ctx.logger.info('archTeam storage domain opened')

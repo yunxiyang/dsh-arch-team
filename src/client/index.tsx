@@ -15,6 +15,10 @@ import {
   parseCommanderReportText,
   type CommanderReport,
 } from './agent-network/commander-report.ts'
+import {
+  CacheGuardPromptPanel,
+  isCacheGuardPendingQuestion,
+} from './cache-guard.tsx'
 import { installRolePromptView, type RolePromptClientContext } from './role-prompt.tsx'
 import { TeamRecoveryAction } from './team-recovery.tsx'
 
@@ -114,7 +118,7 @@ export const inject = ['commandUi', 'sessions', 'slots', 'sidebarRightTabs', 'ui
 interface ClientContext extends Context {
   slots: {
     inject(
-      name: 'sidebar.right.pane.tab' | 'conversation.session.header.actions' | 'conversation.input.right' | 'conversation.chat.node',
+      name: 'sidebar.right.pane.tab' | 'conversation.session.header.actions' | 'conversation.input.right' | 'conversation.composer' | 'conversation.chat.node',
       setup: () => () => void,
     ): () => void
     register(options: { name: 'sidebar.right.pane.tab'; key: string }, component: (props: TabProps) => ReactNode): () => void
@@ -125,6 +129,21 @@ interface ClientContext extends Context {
     register(
       options: { name: 'conversation.input.right'; id: string; order: number },
       component: (props: InputRightProps) => ReactNode,
+    ): () => void
+    register<M>(
+      options: {
+        name: 'conversation.composer'
+        priority?: number
+        select: (props: {
+          readonly sessionId?: string | undefined
+          readonly session?: unknown
+          readonly pendingInteraction?: unknown
+        }) => M | null
+      },
+      component: (props: {
+        readonly matched: M
+        readonly inputActions: { setDraft(text: string): void }
+      }) => ReactNode,
     ): () => void
     register<Data>(
       options: { name: 'conversation.chat.node'; key: string },
@@ -408,6 +427,14 @@ export function apply(raw: Context): void {
       <ArchTeamRecovery sessionId={props.sessionId} useProjection={props.useProjection} />
     ),
   )), 'arch-team-agent-network: input recovery')
+  ctx.effect(() => ctx.slots.inject('conversation.composer', () => ctx.slots.register({
+    name: 'conversation.composer',
+    priority: -10,
+    select: ({ pendingInteraction }) =>
+      isCacheGuardPendingQuestion(pendingInteraction) ? pendingInteraction : null,
+  }, props => (
+    <CacheGuardPromptPanel pending={props.matched} inputActions={props.inputActions} />
+  ))), 'arch-team-cache-guard: composer')
   ctx.effect(() => ctx.slots.inject('conversation.chat.node', () => ctx.slots.register(
     { name: 'conversation.chat.node', key: 'arch-team-display' },
     TerminalDisplayView,

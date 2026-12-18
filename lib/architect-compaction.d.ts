@@ -4,6 +4,9 @@ import { CompactionResult, CompactionTrigger } from "@deepseek-ai/dsh-compaction
 import z from "@deepseek-ai/schemastery";
 import { BasicCompactionConfig, BasicCompactionEngine } from "@deepseek-ai/dsh-compaction-basic";
 import { Context } from "@deepseek-ai/cordis";
+interface ArchitectCompactionPreview {
+  readonly shadowedTokenCount: number;
+}
 interface ArchitectCompactionConfig extends BasicCompactionConfig {
   readonly dedupWindow?: number;
 }
@@ -13,7 +16,9 @@ declare class ArchitectCompactionEngine extends BasicCompactionEngine {
   private readonly stores;
   private readonly dedupWindow;
   constructor(ctx: Context, config?: ArchitectCompactionConfig);
+  previewCompactNow(agent: Agent): ArchitectCompactionPreview | null;
   compactIfNeeded(agent: Agent, trigger: CompactionTrigger, signal: AbortSignal): Promise<CompactionResult | null>;
+  private planCompaction;
   compactRegion(start: SessionSeq, end: SessionSeq, agent: Agent, signal?: AbortSignal): Promise<CompactionResult>;
   compactNow(agent: Agent, signal: AbortSignal, sourceCommandId?: Parameters<BasicCompactionEngine['compactNow']>[2]): Promise<CompactionResult | null>;
   private store;

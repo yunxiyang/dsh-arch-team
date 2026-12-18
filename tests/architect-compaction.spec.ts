@@ -21,6 +21,7 @@ import {
   selectAutomaticCompactionEnd,
   type SourceEntry,
 } from '../src/compaction/source.ts'
+import { ArchitectCompactionEngine } from '../src/compaction/engine.ts'
 import { summaryPrompt } from '../src/compaction/prompts.ts'
 import { ArchitectMemoryStore, type SnapshotRow } from '../src/compaction/store.ts'
 
@@ -681,5 +682,66 @@ describe('architect memory store', () => {
     expect(store.snapshotHistoryWindow(snapshot.snapshotId, 4, 3).map(row => row.statement))
       .toEqual(['window 1', 'window 2', 'window 3'])
     store.close()
+  })
+})
+
+describe('architect compaction preview', () => {
+  function previewFixture(textLength: number) {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-architect-preview-'))
+    roots.push(root)
+    const store = new ArchitectMemoryStore('session-preview', join(root, 'memory.sqlite'))
+    const user = createUserMessage({
+      content: [{ type: 'text', text: 'x'.repeat(textLength) }],
+      source: { kind: 'user' },
+    })
+    const assistant = createAssistantMessage({
+      content: [{ type: 'text', text: 'done' }],
+      source: { provider: 'mock', model: 'mock' },
+    })
+    const events = [
+      event(0, 'user/message', user, { surfaceOp: 'append' }),
+      event(1, 'assistant/message', {
+        turn: 1,
+        step: 1,
+        message: assistant,
+        stream: [],
+      }, { surfaceOp: 'append' }),
+    ]
+    const session = {
+      id: 'session-preview',
+      seq: events.length,
+      eventAt: (seq: SessionSeq) => events[Number(seq)],
+      deriveEventMessage,
+      surface: {
+        nodes: [SessionSeq(0), SessionSeq(1)],
+        replaceGeneration: 0,
+      },
+    }
+    const measurement = {
+      nodes: [
+        { seq: SessionSeq(0), tokens: 41_000, heuristicTokens: 42_000 },
+        { seq: SessionSeq(1), tokens: 100, heuristicTokens: 100 },
+      ],
+    }
+    const engine = Object.assign(Object.create(ArchitectCompactionEngine.prototype), {
+      ctx: { tokenMeter: { measure: () => measurement } },
+      store: () => store,
+    }) as ArchitectCompactionEngine
+    return { engine, session, store }
+  }
+
+  it('reports the shadowed outbound size for a complete manual segment', () => {
+    const f = previewFixture(100_000)
+
+    expect(f.engine.previewCompactNow({ session: f.session } as never))
+      .toEqual({ shadowedTokenCount: Math.ceil(100_000 / 2) + 8 })
+    f.store.close()
+  })
+
+  it('returns null when the tail has not formed a complete segment', () => {
+    const f = previewFixture(10_000)
+
+    expect(f.engine.previewCompactNow({ session: f.session } as never)).toBeNull()
+    f.store.close()
   })
 })

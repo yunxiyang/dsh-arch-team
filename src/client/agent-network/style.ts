@@ -43,6 +43,193 @@ export const agentNetworkStyles = String.raw`
   color: var(--dsw-alias-label-primary);
   font-weight: 550;
 }
+.atnet-cache-guard-frame {
+  box-sizing: border-box;
+  display: flex;
+  justify-content: center;
+  padding: 6px calc(var(--dsh-composer-side-clearance) + 16px) 10px;
+}
+.atnet-cache-guard-card {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: var(--dsh-chat-content-width);
+  min-width: 0;
+  padding: 20px 0 10px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-xl);
+  background: var(--dsw-specific-input-major, var(--dsw-alias-bg-layer-1));
+  box-shadow: var(--dsw-elevation-panel);
+  color: var(--dsw-alias-label-primary);
+}
+.atnet-cache-guard-header {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 0 24px;
+}
+.atnet-cache-guard-eyebrow {
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+  line-height: 16px;
+}
+.atnet-cache-guard-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 550;
+  line-height: 24px;
+  overflow-wrap: anywhere;
+}
+.atnet-cache-guard-options {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 8px;
+  padding: 4px 12px;
+}
+.atnet-cache-guard-option-row {
+  border: 1px solid transparent;
+  border-radius: var(--dsw-radius-md);
+}
+.atnet-cache-guard-option-row:hover,
+.atnet-cache-guard-option-row[data-selected="true"] {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+.atnet-cache-guard-option-row[data-selected="true"] {
+  border-color: var(--dsw-alias-border-l2);
+}
+.atnet-cache-guard-option {
+  box-sizing: border-box;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 12px 8px 8px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.atnet-cache-guard-option:disabled {
+  cursor: default;
+  opacity: .6;
+}
+.atnet-cache-guard-option-number {
+  display: grid;
+  place-items: center;
+  flex: 0 0 20px;
+  width: 20px;
+  height: 20px;
+  margin-top: 2px;
+  border-radius: var(--dsw-radius-xs);
+  background: var(--dsw-alias-bg-module-platform);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+}
+.atnet-cache-guard-option-copy {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  min-width: 0;
+}
+.atnet-cache-guard-option-label {
+  font-size: 14px;
+  font-weight: 550;
+  line-height: 24px;
+}
+.atnet-cache-guard-option-description {
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 13px;
+  line-height: 22px;
+  overflow-wrap: anywhere;
+}
+.atnet-cache-guard-footer {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  margin-top: 12px;
+  padding: 0 19px 0 19px;
+}
+.atnet-cache-guard-progress {
+  flex: none;
+  padding: 0 4px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 24px;
+  white-space: nowrap;
+}
+.atnet-cache-guard-feedback {
+  flex: 1;
+  min-width: 0;
+  min-height: 16px;
+  color: var(--dsw-alias-state-error-primary, var(--color-red-500));
+  font-size: 11px;
+  line-height: 16px;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.atnet-cache-guard-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 12px;
+}
+.atnet-cache-guard-action {
+  box-sizing: border-box;
+  flex: none;
+  width: auto;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 14px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.atnet-cache-guard-action:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+.atnet-cache-guard-action:disabled {
+  cursor: default;
+  opacity: .45;
+}
+.atnet-cache-guard-action-primary {
+  border-color: transparent;
+  background: var(--dsw-alias-button-primary-fill, var(--dsw-alias-label-primary));
+  color: var(--dsw-alias-label-primary-foreground, #fff);
+}
+.atnet-cache-guard-action-primary:hover:not(:disabled) {
+  background: var(--dsw-alias-button-primary-fill, var(--dsw-alias-label-primary));
+  filter: brightness(1.06);
+}
+@media (width <= 720px) {
+  .atnet-cache-guard-frame {
+    padding: 6px 12px 10px;
+  }
+  .atnet-cache-guard-card {
+    padding-top: 14px;
+  }
+  .atnet-cache-guard-header {
+    padding: 0 16px;
+  }
+  .atnet-cache-guard-footer {
+    align-items: flex-end;
+    padding: 0 12px;
+  }
+}
 .atnet-prompt-view {
   box-sizing: border-box;
   display: flex;

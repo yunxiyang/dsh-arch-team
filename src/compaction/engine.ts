@@ -95,6 +95,27 @@ interface PreparedMemory {
   readonly rawOutput: string
 }
 
+interface VisibleSegments {
+  readonly segments: SourceSegment[]
+  readonly end: SessionSeq
+  readonly lastEntry: SourceEntry
+}
+
+interface PlannedCompaction {
+  readonly sourceEntries: readonly SourceEntry[]
+  readonly included: VisibleSegments
+  readonly actualSelection: SurfaceSelection
+}
+
+interface SelectionTokenCounts {
+  readonly shadowedTokenCount: number
+  readonly shadowedOutboundTokenCount: number
+}
+
+export interface ArchitectCompactionPreview {
+  readonly shadowedTokenCount: number
+}
+
 interface ArchitectCompactionConfig extends BasicCompactionConfig {
   readonly dedupWindow?: number
 }
@@ -383,6 +404,38 @@ function validateMergeCoverage(results: readonly MergeResult[], facts: readonly 
   if (expected.size > 0) throw new Error(`merge response omitted new items ${[...expected].join(', ')}`)
 }
 
+function selectionTokenCounts(
+  session: Session,
+  measurement: ReturnType<Context['tokenMeter']['measure']>,
+  sourceEntries: readonly SourceEntry[],
+  selection: SurfaceSelection,
+): SelectionTokenCounts {
+  if (measurement.nodes.length !== session.surface.nodes.length
+    || measurement.nodes.some((node, index) => node.seq !== session.surface.nodes[index])) {
+    throw new Error('architect compaction: token meter surface does not match the session surface')
+  }
+  const selectedPrices = measurement.nodes.slice(selection.startIdx, selection.endIdx + 1)
+  if (selectedPrices.length !== selection.shadowedSeqs.length
+    || selectedPrices.some((node, index) => node.seq !== selection.shadowedSeqs[index])) {
+    throw new Error('architect compaction: selected surface prices no longer match the replacement target')
+  }
+  const shadowedHeuristicTokenCount = selectedPrices.reduce(
+    (total, node) => total + node.heuristicTokens,
+    0,
+  )
+  const shadowedRouteTokenCount = selectedPrices.reduce((total, node) => total + node.tokens, 0)
+  const shadowedSourceSeqs = new Set(selection.shadowedSeqs.map(seq => Number(seq)))
+  const shadowedSourceTokenCount = sourceEntries.reduce(
+    (total, entry) => shadowedSourceSeqs.has(Number(entry.seq)) ? total + entry.tokens : total,
+    0,
+  )
+  const shadowedOutboundTokenCount = Math.max(shadowedRouteTokenCount, shadowedSourceTokenCount)
+  return {
+    shadowedTokenCount: Math.max(shadowedHeuristicTokenCount, shadowedOutboundTokenCount),
+    shadowedOutboundTokenCount,
+  }
+}
+
 export class ArchitectCompactionEngine extends BasicCompactionEngine {
   static inject = ['llm', 'sessions', 'tokenMeter']
   static Config = architectCompactionConfig
@@ -401,6 +454,23 @@ export class ArchitectCompactionEngine extends BasicCompactionEngine {
       for (const store of this.stores.values()) store.close()
       this.stores.clear()
     })
+  }
+
+  previewCompactNow(agent: Agent): ArchitectCompactionPreview | null {
+    const session = agent.session
+    const measurement = this.ctx.tokenMeter.measure(session)
+    const range = selectCompactableRange(session, measurement, 0)
+    if (range === null) return null
+    const store = this.store(session.id)
+    const planned = this.planCompaction(session, store, range.start, range.end)
+    if (planned === null) return null
+    const counts = selectionTokenCounts(
+      session,
+      this.ctx.tokenMeter.measure(session),
+      planned.sourceEntries,
+      planned.actualSelection,
+    )
+    return { shadowedTokenCount: counts.shadowedTokenCount }
   }
 
   override async compactIfNeeded(
@@ -427,6 +497,34 @@ export class ArchitectCompactionEngine extends BasicCompactionEngine {
     const end = selectAutomaticCompactionEnd(segmentSource(sourceEntries).segments)
     if (end === null) return null
     return this.runCompaction(agent, expectedStart(session), end, signal, 'current-turn')
+  }
+
+  private planCompaction(
+    session: Session,
+    store: ArchitectMemoryStore,
+    requestedStart: SessionSeq,
+    requestedEnd: SessionSeq,
+  ): PlannedCompaction | null {
+    validateSelection(session, requestedStart, requestedEnd)
+    assertPrefixStart(session, requestedStart)
+    let checkpoints = checkpointsOnSurface(session)
+    this.recoverPending(session, store, checkpoints[0] ?? null)
+    checkpoints = checkpointsOnSurface(session)
+    const state = store.sessionState()
+    const active = store.activeSnapshot()
+    this.assertCheckpointConsistency(state, active, checkpoints)
+
+    const sourceStart = state.sourceThroughSeq === null ? 0 : state.sourceThroughSeq + 1
+    const sourceEntries = extractArchitectSource(session, estimateCompactionTokens, {
+      ...sourceStart === 0 ? {} : { afterSeq: sourceStart - 1 },
+      throughSeq: requestedEnd,
+    })
+    if (sourceEntries.length === 0) return null
+    const segmented = segmentSource(sourceEntries)
+    if (segmented.segments.length === 0) return null
+    const included = this.includeVisibleSegments(session, segmented.segments, requestedEnd)
+    const actualSelection = validateSelection(session, requestedStart, included.end)
+    return { sourceEntries, included, actualSelection }
   }
 
   override async compactRegion(
@@ -588,7 +686,7 @@ export class ArchitectCompactionEngine extends BasicCompactionEngine {
     session: Session,
     included: readonly SourceSegment[],
     originalEnd: SessionSeq,
-  ): { segments: SourceSegment[]; end: SessionSeq; lastEntry: SourceEntry } {
+  ): VisibleSegments {
     const visible = new Set(session.surface.nodes)
     const segments = [...included]
     while (segments.length > 0) {
@@ -746,7 +844,7 @@ export class ArchitectCompactionEngine extends BasicCompactionEngine {
   ): Promise<CompactionResult | null> {
     signal?.throwIfAborted()
     const session = agent.session
-    const selection = validateSelection(session, requestedStart, requestedEnd)
+    validateSelection(session, requestedStart, requestedEnd)
     assertPrefixStart(session, requestedStart)
     const entry = inspectEntryState(session)
     assertCompactionInactive(entry)
@@ -761,27 +859,9 @@ export class ArchitectCompactionEngine extends BasicCompactionEngine {
     }
 
     const store = this.store(session.id)
-    let checkpoints = checkpointsOnSurface(session)
-    this.recoverPending(session, store, checkpoints[0] ?? null)
-    checkpoints = checkpointsOnSurface(session)
-    const state = store.sessionState()
-    const active = store.activeSnapshot()
-    this.assertCheckpointConsistency(state, active, checkpoints)
-
-    const sourceStart = state.sourceThroughSeq === null ? 0 : state.sourceThroughSeq + 1
-    const sourceEntries = extractArchitectSource(
-      session,
-      estimateCompactionTokens,
-      {
-        ...sourceStart === 0 ? {} : { afterSeq: sourceStart - 1 },
-        throughSeq: requestedEnd,
-      },
-    )
-    if (sourceEntries.length === 0) return null
-    const segmented = segmentSource(sourceEntries)
-    if (segmented.segments.length === 0) return null
-    const included = this.includeVisibleSegments(session, segmented.segments, requestedEnd)
-    const actualSelection = validateSelection(session, requestedStart, included.end)
+    const planned = this.planCompaction(session, store, requestedStart, requestedEnd)
+    if (planned === null) return null
+    const { sourceEntries, included, actualSelection } = planned
     const sourceThrough = included.lastEntry.seq
     const attemptKey = stableAttemptKey({
       sourceStartSeq: included.segments[0]!.startSeq,
@@ -828,28 +908,12 @@ export class ArchitectCompactionEngine extends BasicCompactionEngine {
       selectionStillStable(session, actualSelection)
       const replacement = checkpointMessage(compactionId, prepared.text, sourceCommandId)
       const measurement = this.ctx.tokenMeter.measure(session)
-      if (measurement.nodes.length !== session.surface.nodes.length
-        || measurement.nodes.some((node, index) => node.seq !== session.surface.nodes[index])) {
-        throw new Error('architect compaction: token meter surface does not match the session surface')
-      }
-      const selectedPrices = measurement.nodes.slice(actualSelection.startIdx, actualSelection.endIdx + 1)
-      if (selectedPrices.length !== actualSelection.shadowedSeqs.length
-        || selectedPrices.some((node, index) => node.seq !== actualSelection.shadowedSeqs[index])) {
-        throw new Error('architect compaction: selected surface prices no longer match the replacement target')
-      }
-      const shadowedTokenCount = selectedPrices.reduce((total, node) => total + node.heuristicTokens, 0)
-      const shadowedRouteTokenCount = selectedPrices.reduce((total, node) => total + node.tokens, 0)
-      const shadowedSourceSeqs = new Set(actualSelection.shadowedSeqs.map(seq => Number(seq)))
-      const shadowedSourceTokenCount = sourceEntries.reduce(
-        (total, entry) => shadowedSourceSeqs.has(Number(entry.seq)) ? total + entry.tokens : total,
-        0,
-      )
-      const shadowedOutboundTokenCount = Math.max(shadowedRouteTokenCount, shadowedSourceTokenCount)
+      const counts = selectionTokenCounts(session, measurement, sourceEntries, actualSelection)
       const replacementTokens = this.ctx.tokenMeter.estimateMessage(replacement)
-      if (replacementTokens >= shadowedOutboundTokenCount) {
+      if (replacementTokens >= counts.shadowedOutboundTokenCount) {
         throw new Error(
           `architect compaction memory is not smaller than the shadowed context `
-          + `(${replacementTokens} >= ${shadowedOutboundTokenCount})`,
+          + `(${replacementTokens} >= ${counts.shadowedOutboundTokenCount})`,
         )
       }
 
@@ -861,7 +925,7 @@ export class ArchitectCompactionEngine extends BasicCompactionEngine {
         ...prepared.rawOutput === '' ? {} : { rawOutput: [{ type: 'text', text: prepared.rawOutput }] },
         shadowedRange: { start: actualSelection.start, end: actualSelection.end },
         shadowedSeqs: [...actualSelection.shadowedSeqs],
-        shadowedTokenCount: Math.max(shadowedTokenCount, shadowedOutboundTokenCount),
+        shadowedTokenCount: counts.shadowedTokenCount,
         provider: prepared.provider,
         model: prepared.model,
         maxTokens: this.config.maxTokens,
@@ -913,7 +977,7 @@ export class ArchitectCompactionEngine extends BasicCompactionEngine {
         summary: [{ type: 'text', text: prepared.text }],
         shadowedRange: { start: actualSelection.start, end: actualSelection.end },
         shadowedSeqs: [...actualSelection.shadowedSeqs],
-        shadowedTokenCount: Math.max(shadowedTokenCount, shadowedOutboundTokenCount),
+        shadowedTokenCount: counts.shadowedTokenCount,
       }
     } catch (error) {
       if (!closed) {
