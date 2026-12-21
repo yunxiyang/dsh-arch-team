@@ -32,44 +32,46 @@ dsh-arch-team 是一个运行在 DeepSeek Harness 上的固定团队插件。
 
 ## 四类交互
 
-1. 架构师 → 指挥官：`start_work`、`supplement_work`、`ask_commander`、`reply_commander`
+1. 架构师 → 指挥官：`start_work`、`ask_commander`、`reply_commander`、`correct_commander`
 2. 指挥官 → 架构师：
    - `team_handoff(kind=ask | reply)`
-   - `report_msg`
-   - `report_close(kind=result | failure)`
-3. 指挥官 → 专业成员：`delegate`、`member_supplement`
+   - `notify_architect`（阶段通知，可重复，不记账）
+   - `report_architect_result` / `report_architect_failure`（最终收口，结清 work）
+3. 指挥官 → 专业成员：`delegate`、`correct_member`、`member_stop`、`member_reply`
 4. 专业成员 → 指挥官：
    - `ask_commander`
-   - `report_msg`
-   - `report_close`
+   - `notify_commander`（阶段通知，可重复，不记账）
+   - `report_commander_result` / `report_commander_failure`（最终收口，结清 task）
+
+`notify_architect` 与 `notify_commander` 只发送阶段通知（goal/status 非空），总结自上一次通知调用之后到这次调用之前的执行情况；它们不结束当前工作、不修改任务清单、不改变账本。指挥官运行中时 `notify_architect` 排到架构师 `next-turn`，连续尾部的同源通知合并为一批并保持顺序；架构师 `waiting_user` 时合并进 `next-step` 且不唤醒，真实用户回复后作为 `arch-team-notify` 专属来源注入。
+
+`correct_member(target, content)` 由指挥官向当前存在开放 task 的直属专业成员发送方向纠正；`correct_commander(content)` 由架构师向当前工作中的指挥官发送方向纠正。两者都直接插入目标的下一步（steer），不记账；纠正动作限定在活动团队工作内，`correct_member` 在发送前校验目标成员开放 task，`correct_commander` 在发送前校验当前 `work` 仍开放。
 
 指挥官可以用 `member_stop(target, reason)` 打断一个直属成员。它不创建新的业务交互，只取消该成员当前执行并结清 commander↔member 的 `task/question`。
 
-指挥官可以用 `member_supplement(target, content)` 给当前存在开放 task 的成员追加信息。它只发送补充消息，不建立新的 task，也不改变账本；成员正在等待 `member_reply` 时先回答问题。
-
-架构师在当前 work 存在时可以用 `team_handoff(kind=supplement)` 追加要求；它只发送补充消息，不建立新的 work，也不改变活动任务。
-
 新的 work 只要求当前没有开放的 work；`activeTask=true` 表示团队会话仍活动，不阻止开始下一项 work。指挥官向成员分派前，目标成员必须没有开放 task，也没有等待中的 question。
 
-`delegate` 的交付类型与成员固定对应：document 给探索者，research 给检索员，code 给执行者，review 给审查官，operations 给操作员。混合交付拆成多次分派。成员收到与职责不符的任务时，用 `report_close(kind=failure)` 退回并说明正确承接角色；指挥官据此重新路由。
+工程师/指挥官和六类被检查点角色（commander 与五个专业成员）另有 24K 上下文检查点：每 turn 建锚点、每 step 观察，增长达到 24,000 tokens 后工具 guard 阻止除其阶段通知工具（`notify_architect` 或 `notify_commander`）外的工具并记录被挡调用；通知成功后重置锚点并把被挡调用原样返回恢复执行。角色启动及每次成功 compaction 后会注入一对假的阶段通知调用与结果作为上下文边界；失败压缩不注入新边界。
+
+`delegate` 的交付类型与成员固定对应：document 给探索者，research 给检索员，code 给执行者，review 给审查官，operations 给操作员。混合交付拆成多次分派。成员收到与职责不符的任务时，用 `report_commander_failure` 退回并说明正确承接角色；指挥官据此重新路由。
 
 架构师需要用户回答时，用 `waiting_user` 登记等待；下一次架构师 loop 启动时插件自动清除这个标记。
 
 成员中途提问是同步工具调用。`ask_commander` 等待指挥官 `member_reply`，随后原调用继续。
 
-成员可以多次发送中间回报：
+成员可以多次发送阶段通知：
 
-- `report_msg`：传输一条独立的部分回报，指挥官收到后按自己的 Agent loop 处理；不结束任务，不改变账本，插件不合并这些消息。
+- `notify_commander(goal, status)`：总结自上一次 notify_commander 调用之后到这次调用之前的执行情况；发送后继续当前工作，不结束 task，不改变账本，以 steer 送到指挥官下一 step。
 
 成员结束一片工作时只收口一次：
 
-- `report_close(kind=result)`
-- `report_close(kind=failure)`
+- `report_commander_result`
+- `report_commander_failure`
 
 失败和阻塞是正常事实，不伪装成成功。
-`report_close.content` 承载最终结论或收口信息，不要求重复之前的 `report_msg`。
+`report_commander_result.content` 承载最终结论或收口信息，不要求重复之前的 `notify_commander`。
 
-指挥官对架构师也使用同一组报告语义：`report_msg` 可多次发送中间结果，不改变 `work`；`report_close` 每次 `work` 只调用一次，结清 architect↔commander 的 `work`。`report_close` 前必须确认所有 commander↔member `task` 已结清。
+指挥官对架构师也使用同类语义：`notify_architect(goal, status)` 可多次发送阶段通知，不改变 `work`；`report_architect_result` / `report_architect_failure` 每次 `work` 只调用一次，结清 architect↔commander 的 `work`。收口前必须确认所有 commander↔member `task` 已结清。
 
 跨 Session 的团队交付以工具参数 `content` 为准。普通 assistant 文本属于当前 Session 的过程输出。
 

@@ -45,7 +45,7 @@
 
 架构师没有通用文件、命令或平台工具，只有插件提供的团队工具。
 
-架构师使用 `read_task_list` 和 `update_task_list` 维护当前任务的自然语言状态板。清单只保存尚未完成或放弃的任务，每项写 `title`、`note`、`active`；`update_task_list` 整体替换内容并拒绝多个 `active: true`。`start_work` 和 `supplement_work` 要求清单中恰有一个 `active: true`。插件只检查这个数量边界，不判断任务内容。
+架构师使用 `read_task_list` 和 `update_task_list` 维护当前任务的自然语言状态板。清单只保存尚未完成或放弃的任务，每项写 `title`、`note`、`active`；`update_task_list` 整体替换内容并拒绝多个 `active: true`。`start_work` 要求清单中恰有一个 `active: true`。插件只检查这个数量边界，不判断任务内容。
 
 ### 3.2 指挥官
 
@@ -117,9 +117,9 @@
 
 ```text
 start_work
-supplement_work
 ask_commander
 reply_commander
+correct_commander
 ```
 
 架构师专用的用户等待工具：
@@ -132,17 +132,23 @@ waiting_user
 
 ```text
 team_handoff(kind=ask | reply)
-report_msg
-report_close(kind=result | failure)
+notify_architect
+correct_member
+report_architect_result
+report_architect_failure
 ```
 
-`report_msg` 可多次发送中间结果，不改变账本。`report_close` 每次 `work` 只调用一次，结清 architect↔commander 的 `work`；调用前所有 commander↔member `task` 必须已经结清。
+`notify_architect` 可多次发送阶段通知（goal/status 非空），不改变账本。`report_architect_result` / `report_architect_failure` 每次 `work` 只调用一次，结清 architect↔commander 的 `work`；调用前所有 commander↔member `task` 必须已经结清。
 
 每个 `arch-team-*` role preset 都在自己的隔离作用域中挂载标准上下文生命周期：`compaction-basic`、`command-compact` 和 `tool-result-pruner`。模型路由继续继承架构师当前请求，不在角色 preset 中复制模型、`contextWindow` 或 `maxTokens`。
 
-`supplement` 只在架构师当前存在开放 `work` 时使用。它把补充要求作为 steer 消息送到指挥官，不产生新的 `work`，不改变 `activeTask`，也不终止当前工作。
+`correct_commander(content)` 由架构师向正在工作的指挥官发送方向纠正，直接插入指挥官下一步（steer），不结清 `work`、不改变账本；只在活动团队工作且 architect↔commander 的 `work` 仍开放时可用（`activeTask=true` 且 `balance(architect→commander, work)≠0`），团队任务结束后拒绝纠正。
 
-架构师发起新的 `work` 前，当前不能已经有开放的 architect↔commander `work`；`activeTask` 仍为 true 表示团队会话仍活动，不阻止开始下一项 `work`。指挥官向专业成员 `delegate` 前，目标成员不能有开放 `task`，也不能有等待回答的 `question`；否则必须先用 `report_close` 或 `member_reply` 收口。
+上下文检查点（24K）：`commander` 与五个专业成员（不含 architect）各自每 turn 建立上下文锚点、每 step 观察；增长达到 24,000 tokens 后全局 `tools.guard` 阻止除其阶段通知工具（`notify_architect` / `notify_commander`）外的其它工具，并记录被挡的原始工具调用。对应阶段通知成功后重置 anchor（turn/检查点后的首次观察重锚）并把被挡调用原样返回、恢复执行。角色启动以及每次成功 `compaction/end`（无 error）后，在首个实际模型请求前注入一对假的阶段通知调用与结果作为新的上下文边界；失败压缩不重置、不注入。
+
+通知路由：成员 `notify_commander` 用 steer 送到指挥官下一 step；指挥官 `notify_architect` 投递到架构师 `next-turn`（运行中不插入当前 turn，空闲时经 followup 唤醒且不重复唤醒），连续尾部同源通知合并为一条批次消息并保持顺序、结构化 `notifications` 数组；架构师 `waiting_user` 时合并到 `next-step` 且不唤醒，真实用户回复后以 `arch-team-notify` 专属来源 deferred 注入（不视为用户输入、不丢弃）。
+
+架构师发起新的 `work` 前，当前不能已经有开放的 architect↔commander `work`；`activeTask` 仍为 true 表示团队会话仍活动，不阻止开始下一项 `work`。指挥官向专业成员 `delegate` 前，目标成员不能有开放 `task`，也不能有等待回答的 `question`；否则必须先用 `report_commander_result` / `report_commander_failure` 或 `member_reply` 收口。
 
 `delegate` 的交付类型与成员固定对应：
 
@@ -154,7 +160,7 @@ review   -> reviewer
 operations -> operator
 ```
 
-不匹配的组合直接拒绝，混合交付拆成多次分派。每次下发任务时，任务消息同时带上目标成员的接收边界：成员发现任务内容实际属于其他角色或混合交付时，用 `report_close(kind=failure)` 退回并说明正确承接角色。
+不匹配的组合直接拒绝，混合交付拆成多次分派。每次下发任务时，任务消息同时带上目标成员的接收边界：成员发现任务内容实际属于其他角色或混合交付时，用 `report_commander_failure` 退回并说明正确承接角色。
 
 `waiting_user` 登记架构师当前在等待用户输入。下一次架构师 loop 启动时，这个标记由插件自动清除；它不产生团队账本交互。
 
@@ -162,11 +168,12 @@ operations -> operator
 
 ```text
 delegate
-member_supplement
+correct_member
 member_stop
+member_reply
 ```
 
-`member_supplement` 只在目标成员当前存在开放 `task` 时使用。它把补充要求作为 steer 消息送到成员，不产生新的 `task`，不改变账本。成员正在等待 `member_reply` 时，先回答它的问题，需要补充的信息可以直接写进答复。
+`correct_member(target, content)` 只在目标成员当前存在开放 `task`、未在停止中且团队工作处于活动期时可用。它按账本开放 task 校验后把纠正作为 steer 消息送到成员下一步，不产生新的 `task`，不改变账本。成员正在等待 `member_reply` 时先回答它的问题，需要补充的信息可以直接写进 `member_reply` 的 content。
 
 `member_stop` 是指挥官对单个直属成员的打断，不是新的业务消息类型。成员当前分派过期或方向错误时，指挥官通过它取消成员 loop、取消等待中的问题，并结清 commander↔member 的 `task/question`；其他成员和架构师的 `work` 不受影响。停止不启动新 turn，也不要求成员补交报告。
 
@@ -174,8 +181,9 @@ member_stop
 
 ```text
 ask_commander
-report_msg
-report_close(kind=result | failure)
+notify_commander
+report_commander_result
+report_commander_failure
 ```
 
 指挥官回答成员：
@@ -193,27 +201,29 @@ member_reply
 → 原工具调用恢复
 ```
 
-### 4.4 成员回报
+### 4.4 成员阶段通知与回报
 
 ```text
-成员 report_msg × N
-→ 指挥官收到中间内容
+成员 notify_commander × N
+→ 指挥官下一 step 收到阶段通知（steer）
 → task 保持开放
 
-成员 report_close(result | failure)
+成员 report_commander_result / report_commander_failure
 → 指挥官收到最终结论
 → task 结清
 ```
 
-`report_msg` 可多次使用，每条都是独立消息，发送后由指挥官按自己的 Agent loop 处理。插件不合并、不缓存这些部分回报，也不改变账本。`report_close` 每次分派只允许一次，成功和失败都必须显式收口；最终结论或收口信息写入 `content`，不要求重复之前发送过的 `report_msg`。
+`notify_commander` 可多次使用，总结自上一次调用之后到这次调用之前的 goal/status；发送后继续当前工作，不结束任务，不改变账本。`report_commander_result` / `report_commander_failure` 每次分派只允许一次，成功和失败都必须显式收口；最终结论或收口信息写入 `content`，不要求重复之前发送过的 `notify_commander`。
 
-角色不匹配、混合交付和无法继续的任务都属于 `report_close(kind=failure)`。指挥官收到失败回报后先判断退回原因：角色不匹配时改派正确成员，混合交付时拆单，不向同一成员原样重试。
+指挥官向架构师使用同样的阶段通知语义：`notify_architect` 可多次调用，不结清 `work`；`report_architect_result` / `report_architect_failure` 每次 `work` 只调用一次并结清 `work`，调用前所有成员 `task` 必须已结清。指挥官的通知按尾部同源批次合并后投递到架构师 `next-turn`；架构师等待用户时合并到 `next-step` 且不唤醒。
+
+角色不匹配、混合交付和无法继续的任务都属于 `report_commander_failure`。指挥官收到失败回报后先判断退回原因：角色不匹配时改派正确成员，混合交付时拆单，不向同一成员原样重试。
 
 ### 4.5 跨 Session 内容
 
 团队工具的 `content` 是对方实际收到的跨 Session 内容。
 
-成员需要分段交付时，各段使用 `report_msg` 发送，最后由一次 `report_close` 收口。指挥官需要把中间正文交给架构师时使用自己的 `report_msg`；最终交付使用 `report_close`，不要求重复前面的中间报告。
+成员需要分段交付时，各段使用 `notify_commander` 发送阶段通知，最后由一次 `report_commander_result` 收口。指挥官需要把阶段正文交给架构师时使用 `notify_architect`；最终交付使用 `report_architect_result`，不要求重复前面的阶段通知。
 
 普通 assistant 文本属于当前 Session 的过程输出，团队交付以工具参数 `content` 为准。
 

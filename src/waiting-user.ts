@@ -1,5 +1,6 @@
 const deferredSources = new Set([
   'agent-message',
+  'arch-team-notify',
   'subagent-settled',
   'arch-team-supervisor',
 ])

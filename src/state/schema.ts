@@ -13,7 +13,7 @@ export type TeamRole = z.infer<typeof teamRoleSchema>
 export const rolePromptOverridesSchema = z.partialRecord(teamRoleSchema, z.string())
 export type RolePromptOverrides = z.infer<typeof rolePromptOverridesSchema>
 
-export const architectHandoffKinds = ['work', 'supplement', 'ask', 'reply'] as const
+export const architectHandoffKinds = ['work', 'ask', 'reply'] as const
 export const commanderHandoffKinds = ['ask', 'reply'] as const
 export const deliveryKinds = ['document', 'research', 'code', 'review', 'operations'] as const
 export type DeliveryKind = (typeof deliveryKinds)[number]

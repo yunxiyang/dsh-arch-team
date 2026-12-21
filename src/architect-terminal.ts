@@ -17,7 +17,6 @@ export const architectTerminalKinds = [
   'waiting_user',
   'wait_team',
   'start_work',
-  'supplement_work',
   'ask_commander',
   'reply_commander',
   'team_finish',
@@ -128,9 +127,6 @@ export function terminalOptions(state: TerminalAvailability): TerminalOption[] {
     if (state.openQuestion) {
       options.push({ kind: 'reply_commander', description: '回答指挥官当前等待的问题。' })
     } else {
-      if (state.openWork && state.taskListActive === 1) {
-        options.push({ kind: 'supplement_work', description: '在当前团队工作中追加要求。' })
-      }
       options.push({ kind: 'ask_commander', description: '向指挥官提出一个需要回答的问题。' })
       if (state.openTeamInteraction) {
         options.push({ kind: 'wait_team', description: '本轮不需要进一步动作，结束 turn 并等待团队后续。' })

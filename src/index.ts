@@ -4,6 +4,8 @@ import type {} from '@deepseek-ai/dsh-agent-loop'
 import type {} from '@deepseek-ai/dsh-workspace'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { CacheGuard } from './host/cache-guard.ts'
+import { ContextCheckpoint } from './host/context-checkpoint.ts'
+import { MemberBoundary } from './host/member-boundary.ts'
 import { watchLedgerState } from './host/ledger-state.ts'
 import { replayContextProjectionDefinition } from './host/replay-context.ts'
 import { watchSubagentCompact } from './host/subagent-compact.ts'
@@ -26,7 +28,7 @@ import {
 import { usesNativeTeamModelSelection } from './runtime-version.ts'
 
 export const name = 'arch-team'
-export const inject = ['agents', 'agentPresets', 'agentTeams', 'commands', 'llm', 'sessionPersistence', 'sessionProjections', 'sessionQuery', 'sessions', 'storageDomain', 'subagents', 'systemPrompt', 'tools', 'userQuestions', 'workspaceRegistry']
+export const inject = ['agents', 'agentPresets', 'agentTeams', 'commands', 'llm', 'sessionPersistence', 'sessionProjections', 'sessionQuery', 'sessions', 'storageDomain', 'subagents', 'systemPrompt', 'tokenMeter', 'tools', 'userQuestions', 'workspaceRegistry']
 
 export async function apply(ctx: Context): Promise<void> {
   const { agentPresetProjectionDefinition } = await import('@deepseek-ai/dsh-agent-preset-registry')
@@ -36,6 +38,9 @@ export async function apply(ctx: Context): Promise<void> {
   const store = await StateStore.open(ctx)
   const team = new TeamService(ctx, store)
   const ledger = new LedgerService(store)
+  const checkpoint = new ContextCheckpoint(ctx)
+  const boundary = new MemberBoundary(ctx, checkpoint)
+  ctx.effect(() => checkpoint.installGuard(), 'arch-team: context checkpoint guard')
   watchSubagentCompact(ctx, store)
   if (!nativeModelSelection) watchCommanderModel(ctx, store)
   watchRolePrompt(ctx, store)
@@ -90,8 +95,12 @@ export async function apply(ctx: Context): Promise<void> {
     disposers.delete(agent)
     if (role) {
       const removeRole = installRole(agent, role, () => roleInstructionFor(store.rolePromptOverrides(), role))
-      const removeTools = installTeamTools(agent, role, interactions)
-      disposers.set(agent, () => { removeTools(); removeRole() })
+      const removeTools = installTeamTools(agent, role, interactions, checkpoint)
+      const removeBoundary = role === 'commander' || role === 'explorer' || role === 'searcher'
+        || role === 'executor' || role === 'reviewer' || role === 'operator'
+        ? boundary.install(agent)
+        : undefined
+      disposers.set(agent, () => { removeBoundary?.(); removeTools(); removeRole() })
     }
     return role
   }
@@ -168,10 +177,14 @@ export async function apply(ctx: Context): Promise<void> {
     }
     return next()
   }, { prepend: true })
-  ctx.on('agent/pre-step', async ({ agent, messages, signal, step }, next) => {
+  ctx.on('agent/pre-step', async ({ agent, messages, signal, step, turn }, next) => {
     const firstTurn = ctx.agents.turnBoundaryOf(agent.session).lastTurn === 0
     await alignComposition(agent)
     const role = configure(agent)
+    if (role === 'commander' || role === 'explorer' || role === 'searcher'
+      || role === 'executor' || role === 'reviewer' || role === 'operator') {
+      checkpoint.observe(agent, turn, step)
+    }
     if (!nativeModelSelection
       && role !== undefined
       && role !== 'architect'

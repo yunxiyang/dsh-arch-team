@@ -3,12 +3,47 @@ import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { HarnessError } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-shell'
 import type { Interactions } from './interactions.ts'
+import type { ContextCheckpoint } from './host/context-checkpoint.ts'
 import type { Role } from './roles.ts'
 import { commanderHandoffKinds, deliveryKinds, specialistRoles } from './state/schema.ts'
 
 const text = { type: 'string' } as const
 const json = (value: unknown) => [{ type: 'text' as const, text: JSON.stringify(value) }]
 const accepted = { type: 'object', additionalProperties: false, properties: { accepted: { type: 'boolean' } } } as const
+const notifyOutput = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    accepted: { type: 'boolean', required: true },
+    interrupted: {
+      type: 'array',
+      required: true,
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          name: { ...text, required: true },
+          arguments: { ...text, required: true },
+        },
+      },
+    },
+  },
+} as const
+function notifyRender(_args: unknown, value: {
+  accepted: boolean
+  interrupted: readonly { name: string; arguments: string }[]
+}) {
+  return [{
+    type: 'text' as const,
+    text: value.interrupted.length === 0
+      ? '已通知。'
+      : [
+          '已通知。',
+          '继续执行被拦截的工具调用：',
+          ...value.interrupted.map(call => `${call.name}(${call.arguments})`),
+        ].join('\n'),
+  }]
+}
 const terminalOutput = {
   type: 'object',
   additionalProperties: false,
@@ -30,8 +65,27 @@ const taskListRender = (_args: unknown, value: { content: string }) => [
 ]
 const architectReportGuide = 'content 由交付正文和“## 本轮成员分工”组成。交付正文只写一次事实、结论、证据和问题；“本轮成员分工”逐行列出探索者、检索员、执行者、审查官、操作员，每行一句话，只写本轮承接内容和结果状态，未参与写“未参与”。分派与职责不匹配时，在对应成员行写清下一次正确承接的角色；已经交回的有效结果继续使用，只修正后续分派。成员分工不复述正文、命令、证据或成员报告。'
 
-export function installTeamTools(agent: Agent, role: Role, interactions: Interactions): () => void {
+function interruptibleOutput() {
+  return {
+    schema: notifyOutput,
+    render: notifyRender,
+  }
+}
+
+export function installTeamTools(
+  agent: Agent,
+  role: Role,
+  interactions: Interactions,
+  checkpoint?: ContextCheckpoint,
+): () => void {
   const tools: ToolDefinition[] = []
+
+  function interruptedCalls(exec: Parameters<ToolDefinition['execute']>[1]) {
+    return checkpoint?.interruptedOf(exec.agent).map(call => ({
+      name: call.name,
+      arguments: JSON.stringify(call.arguments) ?? String(call.arguments),
+    })) ?? []
+  }
 
   if (role === 'commander') {
     tools.push(defineTool({
@@ -45,13 +99,18 @@ export function installTeamTools(agent: Agent, role: Role, interactions: Interac
         return { accepted: true as const }
       },
     }), defineTool({
-      name: 'report_architect_msg',
-      description: `向架构师发送一条中间报告。可以多次调用；发送后继续当前工作，不结束 architect↔commander 的 work，也不改变账本。${architectReportGuide}`,
-      parameters: { content: { ...text, required: true } },
-      output: { schema: accepted, render: (_args, value) => json(value) },
+      name: 'notify_architect',
+      description: `向架构师发送一条阶段通知，总结上一次 notify_architect 调用之后到这次调用之前的执行情况（goal/status 均非空）。可多次调用；不结束当前 work，不改变任务清单或账本。goal、status 分别写目标与实际进度限制；通知不要求包含“本轮成员分工”。`,
+      parameters: {
+        goal: { ...text, required: true, description: '自上一次 notify_architect 调用之后，这段时间原本要完成什么。' },
+        status: { ...text, required: true, description: '这段时间实际得到的结果、完成程度和限制；只写已经发生的结果。' },
+      },
+      output: interruptibleOutput(),
       async execute(args, exec) {
-        await interactions.reportArchitectMessage(exec, args)
-        return { accepted: true as const }
+        const interrupted = interruptedCalls(exec)
+        await interactions.notifyArchitect(exec, args)
+        checkpoint?.consume(exec.agent)
+        return { accepted: true as const, interrupted }
       },
     }), defineTool({
       name: 'report_architect_result',
@@ -88,6 +147,15 @@ export function installTeamTools(agent: Agent, role: Role, interactions: Interac
       output: { schema: taskListOutput, render: taskListRender },
       execute: ({ content }, exec) => interactions.updateTaskList(exec, { content }),
     }), defineTool({
+      name: 'correct_commander',
+      description: '向当前正在执行的指挥官发送方向纠正。纠正会直接插入指挥官的下一步，不结清当前 work，也不结束架构师当前 turn；只在团队工作活动期使用。content 写清指挥官当前哪里偏离了目标以及应该修正到的方向。',
+      parameters: { content: { ...text, required: true } },
+      output: { schema: accepted, render: (_args, value) => json(value) },
+      async execute(args, exec) {
+        await interactions.correctCommander(exec, args)
+        return { accepted: true as const }
+      },
+    }), defineTool({
       name: 'reply_user',
       description: '回复用户并结束当前 turn。content 是用户会看到的正文。用于本轮不需要继续等待团队或用户输入的情况。',
       parameters: { content: { ...text, required: true } },
@@ -113,13 +181,6 @@ export function installTeamTools(agent: Agent, role: Role, interactions: Interac
       output: { schema: terminalOutput, render: terminalRender },
       execute: ({ content, display }, exec) =>
         interactions.architectTool(exec, { kind: 'start_work', content }, display),
-    }), defineTool({
-      name: 'supplement_work',
-      description: '在当前开放工作内给指挥官追加要求并结束当前 turn。任务清单必须恰有一个 active: true。content 是完整的新增要求；display 是需要展示给用户的说明。',
-      parameters: { content: { ...text, required: true }, display: text },
-      output: { schema: terminalOutput, render: terminalRender },
-      execute: ({ content, display }, exec) =>
-        interactions.architectTool(exec, { kind: 'supplement_work', content }, display),
     }), defineTool({
       name: 'ask_commander',
       description: '向指挥官提出一个需要它回答的问题并结束当前 turn。content 是问题正文；display 是需要展示给用户的说明。',
@@ -153,19 +214,22 @@ export function installTeamTools(agent: Agent, role: Role, interactions: Interac
   if (role === 'commander') {
     tools.push(defineTool({
       name: 'delegate',
-      description: '把一片工作分派给一个专业成员。document 表示文档工作并交给 explorer，research 表示基于给定 URL 分析网页资料并交给 searcher，code 交给 executor，review 交给 reviewer，operations 交给 operator；混合交付拆成多次分派。research 的 work 必须列出完整公开 URL、待回答问题、分析范围和期望结论，searcher 不负责搜索或发现来源。work 写清目标、范围、依据和约束。成员结果必须通过 report_commander_msg、report_commander_result 或 report_commander_failure 的消息正文交回；文件路径不能替代信息。目标成员没有开放 task、没有等待中的 question 时才分派。',
+      description: '把一片工作分派给一个专业成员。document 表示文档工作并交给 explorer，research 表示基于给定 URL 分析网页资料并交给 searcher，code 交给 executor，review 交给 reviewer，operations 交给 operator；混合交付拆成多次分派。research 的 work 必须列出完整公开 URL、待回答问题、分析范围和期望结论，searcher 不负责搜索或发现来源。work 写清目标、范围、依据和约束。成员结果必须通过 report_commander_result 或 report_commander_failure 的消息正文交回；文件路径不能替代信息；阶段通知使用 notify_commander。目标成员没有开放 task、没有等待中的 question 时才分派。',
       parameters: { target: { ...text, enum: specialistRoles, required: true },
         delivery: { ...text, enum: deliveryKinds, required: true }, work: { ...text, required: true } },
       output: { schema: { type: 'object', additionalProperties: false, properties: { accepted: { type: 'boolean' }, target: text } },
         render: (_args, value) => json(value) },
       execute: (args, exec) => interactions.delegate(exec, args),
     }), defineTool({
-      name: 'member_supplement',
-      description: '在当前分派内给指定成员补充信息。目标成员已有未结束的分派且没有等待 member_reply 的问题时使用；content 是完整补充内容，它并入当前 task，不建立新分派，不改变账本。成员正在等待回答时先用 member_reply 回答，需要补充的信息可直接写进答复。',
+      name: 'correct_member',
+      description: '向当前正在执行分派的直属专业成员发送方向纠正。纠正会直接插入该成员的下一步，不结清当前 task，也不改变账本。只有该成员当前存在开放 task 且团队工作处于活动期时才能纠正；content 写清成员当前哪里偏离了目标以及应该修正到的方向。',
       parameters: { target: { ...text, enum: specialistRoles, required: true },
         content: { ...text, required: true } },
       output: { schema: accepted, render: (_args, value) => json(value) },
-      execute: (args, exec) => interactions.supplementMember(exec, args),
+      execute: async (args, exec) => {
+        await interactions.correctMember(exec, args)
+        return { accepted: true as const }
+      },
     }), defineTool({
       name: 'member_reply',
       description: '回复指定成员正在等待的问题，答复直接完成该成员的原工具调用。',
@@ -192,17 +256,25 @@ export function installTeamTools(agent: Agent, role: Role, interactions: Interac
   if (role !== 'architect' && role !== 'commander') {
     tools.push(defineTool({
       name: 'ask_commander',
-      description: '工作中途遇到需要指挥官决定的问题时发起同步提问，问题正文放在 content，工具等待 member_reply 后返回，原工作继续。进度和中间信息使用 report_commander_msg 的 content 发送。',
+      description: '工作中途遇到需要指挥官决定的问题时发起同步提问，问题正文放在 content，工具等待 member_reply 后返回，原工作继续。进度和阶段信息使用 notify_commander 的 goal/status 发送。',
       parameters: { question: { ...text, required: true } },
       output: { schema: { type: 'object', additionalProperties: false, properties: { accepted: { type: 'boolean' }, content: text } },
         render: (_args, value) => json(value) },
       execute: ({ question }, exec) => interactions.askCommander(exec, { question }),
     }), defineTool({
-      name: 'report_commander_msg',
-      description: '向指挥官发送一条独立的部分信息。你与指挥官运行在不同执行环境，content 是指挥官唯一能收到的信息；发送后继续当前工作，需要结束本次工作时使用 report_commander_result 或 report_commander_failure。',
-      parameters: { content: { ...text, required: true } },
-      output: { schema: accepted, render: (_args, value) => json(value) },
-      execute: (args, exec) => interactions.reportCommanderMessage(exec, args),
+      name: 'notify_commander',
+      description: '向指挥官发送一条阶段通知，总结上一次 notify_commander 调用之后到这次调用之前的执行情况（goal/status 均非空）。可多次调用；不结束当前 task，不改变任务清单或账本。',
+      parameters: {
+        goal: { ...text, required: true, description: '自上一次 notify_commander 调用之后，这段时间原本要完成什么。' },
+        status: { ...text, required: true, description: '这段时间实际得到的结果、完成程度和限制；只写已经发生的结果。' },
+      },
+      output: interruptibleOutput(),
+      async execute(args, exec) {
+        const interrupted = interruptedCalls(exec)
+        await interactions.notifyCommander(exec, args)
+        checkpoint?.consume(exec.agent)
+        return { accepted: true as const, interrupted }
+      },
     }), defineTool({
       name: 'report_commander_result',
       description: '结束本次成员工作并交回最终结果。每次分派调用一次。你与指挥官运行在不同执行环境，最终结论、修改结果、证据和收口信息必须放在 content；文件路径不能替代正文。',

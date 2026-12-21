@@ -1,13 +1,14 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
+import type { ContextCheckpoint } from '../src/host/context-checkpoint.ts'
 import type { Interactions } from '../src/interactions.ts'
 import { roleInstructions, type Role } from '../src/roles.ts'
 import { installTeamTools } from '../src/tools.ts'
 
 const memberNames = ['探索者', '检索员', '执行者', '审查官', '操作员'] as const
 
-function toolsFor(role: Role): ToolDefinition[] {
+function toolsFor(role: Role, checkpoint?: ContextCheckpoint, interactions?: unknown): ToolDefinition[] {
   const tools: ToolDefinition[] = []
   const agent = {
     ctx: {
@@ -19,24 +20,25 @@ function toolsFor(role: Role): ToolDefinition[] {
       },
     },
   } as unknown as Agent
-  installTeamTools(agent, role, {} as Interactions)
+  installTeamTools(agent, role, (interactions ?? {}) as Interactions, checkpoint)
   return tools
 }
 
-describe('report tool boundaries', () => {
-  it('exposes separate architect report tools to the commander', () => {
+describe('team report and notification tool boundaries', () => {
+  it('exposes notify and final report tools to the commander', () => {
     const tools = toolsFor('commander')
-    const reports = tools.filter(tool => tool.name.startsWith('report_'))
     const names = tools.map(tool => tool.name)
 
-    expect(reports.map(tool => tool.name)).toEqual([
-      'report_architect_msg',
+    expect(names).toContain('notify_architect')
+    expect(names).toContain('correct_member')
+    expect(tools.filter(tool => tool.name.startsWith('report_')).map(tool => tool.name)).toEqual([
       'report_architect_result',
       'report_architect_failure',
     ])
+    expect(names).not.toContain('report_architect_msg')
+    expect(names).not.toContain('member_supplement')
     expect(names).not.toContain('report_commander_msg')
-    expect(names).not.toContain('report_commander_result')
-    expect(names).not.toContain('report_commander_failure')
+    const reports = tools.filter(tool => tool.name.startsWith('report_'))
     expect(reports.every(tool => tool.description.includes('## 本轮成员分工'))).toBe(true)
     expect(reports.every(tool => tool.description.includes('未参与'))).toBe(true)
     expect(reports.every(tool => tool.description.includes('不复述'))).toBe(true)
@@ -45,48 +47,149 @@ describe('report tool boundaries', () => {
     }
   })
 
-  it('exposes separate commander report tools to specialists', () => {
+  it('exposes notify_commander and result/failure to every specialist', () => {
     for (const role of ['explorer', 'searcher', 'executor', 'reviewer', 'operator'] as const) {
       const tools = toolsFor(role)
-      const reports = tools.filter(tool => tool.name.startsWith('report_'))
       const names = tools.map(tool => tool.name)
 
-      expect(reports.map(tool => tool.name)).toEqual([
-        'report_commander_msg',
+      expect(names).toContain('notify_commander')
+      expect(tools.filter(tool => tool.name.startsWith('report_')).map(tool => tool.name)).toEqual([
         'report_commander_result',
         'report_commander_failure',
       ])
+      expect(names).not.toContain('report_commander_msg')
       expect(names).not.toContain('report_architect_msg')
       expect(names).not.toContain('report_architect_result')
       expect(names).not.toContain('report_architect_failure')
       expect(names).not.toContain('team_handoff')
       expect(names).not.toContain('delegate')
-      expect(reports.every(tool => !tool.description.includes('本轮成员分工'))).toBe(true)
     }
   })
 
-  it('exposes member_supplement only to the commander', () => {
-    const commander = toolsFor('commander').find(tool => tool.name === 'member_supplement')
-    expect(commander?.description).toContain('当前分派')
-    expect(commander?.description).toContain('不改变账本')
-    for (const role of ['architect', 'explorer', 'searcher', 'executor', 'reviewer', 'operator'] as const) {
-      expect(toolsFor(role).map(tool => tool.name)).not.toContain('member_supplement')
+  it('gives correction tools only to their sender roles', () => {
+    const architect = toolsFor('architect').map(tool => tool.name)
+    const commander = toolsFor('commander').map(tool => tool.name)
+    expect(architect).toContain('correct_commander')
+    expect(architect).not.toContain('correct_member')
+    expect(architect).not.toContain('notify_architect')
+    expect(commander).toContain('correct_member')
+    expect(commander).not.toContain('correct_commander')
+    for (const role of ['explorer', 'searcher', 'executor', 'reviewer', 'operator'] as const) {
+      const names = toolsFor(role).map(tool => tool.name)
+      expect(names).not.toContain('correct_member')
+      expect(names).not.toContain('correct_commander')
     }
   })
 
-  it('keeps role prompts on the same report tool boundaries', () => {
+  it('keeps role prompts on the same notification and report boundaries', () => {
+    expect(roleInstructions.architect).toContain('correct_commander')
+    expect(roleInstructions.architect).toContain('notify_architect')
     expect(roleInstructions.architect).toContain('report_architect_result')
+    expect(roleInstructions.architect).not.toContain('report_architect_msg')
+    expect(roleInstructions.commander).toContain('notify_architect')
+    expect(roleInstructions.commander).toContain('correct_member')
+    expect(roleInstructions.commander).toContain('notify_commander')
     expect(roleInstructions.commander).toContain('report_architect_result')
     expect(roleInstructions.commander).toContain('report_commander_result')
-    expect(roleInstructions.commander).toContain('member_supplement')
     expect(roleInstructions.commander).toContain('## 本轮成员分工')
-    expect(roleInstructions.explorer).toContain('report_commander_result')
-    expect(roleInstructions.explorer).toContain('supplement')
-    expect(roleInstructions.executor).toContain('report_commander_failure')
-    expect(roleInstructions.executor).toContain('supplement')
-    expect(roleInstructions.reviewer).toContain('report_commander_msg')
-    expect(roleInstructions.reviewer).toContain('supplement')
-    expect(roleInstructions.operator).toContain('report_commander_failure')
-    expect(roleInstructions.operator).toContain('supplement')
+    expect(roleInstructions.commander).not.toContain('member_supplement')
+    expect(roleInstructions.commander).not.toContain('report_architect_msg')
+    expect(roleInstructions.commander).not.toContain('report_commander_msg')
+    for (const [role, text] of [
+      ['explorer', roleInstructions.explorer],
+      ['searcher', roleInstructions.searcher],
+      ['executor', roleInstructions.executor],
+      ['reviewer', roleInstructions.reviewer],
+      ['operator', roleInstructions.operator],
+    ] as const) {
+      expect(text).toContain('notify_commander')
+      expect(text).toContain('report_commander_result')
+      expect(text).not.toContain('report_commander_msg')
+      expect(text).not.toContain('supplement')
+      expect(text).not.toContain('report_architect_msg')
+      if (role === 'executor') expect(text).toContain('report_commander_failure')
+    }
+  })
+
+  it('returns and consumes interrupted calls from notify_commander after success', async () => {
+    const tools: ToolDefinition[] = []
+    const agent = {
+      ctx: {
+        tools: {
+          register(tool: ToolDefinition) {
+            tools.push(tool)
+            return () => undefined
+          },
+        },
+      },
+    } as unknown as Agent
+    const consume = vi.fn()
+    const notifyCommander = vi.fn(async () => undefined)
+    const checkpoint = {
+      interruptedOf: () => [{ name: 'bash', arguments: { command: 'pwd' } }],
+      consume,
+    } as unknown as ContextCheckpoint
+    installTeamTools(
+      agent,
+      'executor',
+      { notifyCommander } as unknown as Interactions,
+      checkpoint,
+    )
+    const tool = tools.find(candidate => candidate.name === 'notify_commander')!
+    const args = { goal: '确认目录', status: '已准备执行 pwd' }
+    const value = await tool.execute(args, {
+      agent,
+      signal: new AbortController().signal,
+    } as never)
+
+    expect(notifyCommander).toHaveBeenCalledWith(expect.anything(), args)
+    expect(consume).toHaveBeenCalledWith(agent)
+    expect(value).toEqual({
+      accepted: true,
+      interrupted: [{ name: 'bash', arguments: '{"command":"pwd"}' }],
+    })
+    expect(tool.output.render(args, value as never)).toEqual([{
+      type: 'text',
+      text: '已通知。\n继续执行被拦截的工具调用：\nbash({"command":"pwd"})',
+    }])
+  })
+
+  it('returns and consumes interrupted calls from notify_architect after success', async () => {
+    const tools: ToolDefinition[] = []
+    const agent = {
+      ctx: {
+        tools: {
+          register(tool: ToolDefinition) {
+            tools.push(tool)
+            return () => undefined
+          },
+        },
+      },
+    } as unknown as Agent
+    const consume = vi.fn()
+    const notifyArchitect = vi.fn(async () => undefined)
+    const checkpoint = {
+      interruptedOf: () => [{ name: 'delegate', arguments: { target: 'executor', delivery: 'code', work: 'x' } }],
+      consume,
+    } as unknown as ContextCheckpoint
+    installTeamTools(
+      agent,
+      'commander',
+      { notifyArchitect } as unknown as Interactions,
+      checkpoint,
+    )
+    const tool = tools.find(candidate => candidate.name === 'notify_architect')!
+    const args = { goal: '确认实现', status: '已看到入口' }
+    const value = await tool.execute(args, {
+      agent,
+      signal: new AbortController().signal,
+    } as never)
+
+    expect(notifyArchitect).toHaveBeenCalledWith(expect.anything(), args)
+    expect(consume).toHaveBeenCalledWith(agent)
+    expect(value).toEqual({
+      accepted: true,
+      interrupted: [{ name: 'delegate', arguments: '{"target":"executor","delivery":"code","work":"x"}' }],
+    })
   })
 })
