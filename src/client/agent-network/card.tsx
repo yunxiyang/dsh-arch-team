@@ -5,11 +5,72 @@ import type { AgentNetworkForest, AgentNetworkLiveState, AgentNetworkNode } from
 import { agentNetworkFromSnapshot, applyAgentNetworkState, compactDuration, compactNumber, initialsOf } from './model.ts'
 import { useAgentNetworkLiveState } from './live-state.ts'
 import { CommanderModelPicker } from './commander-model.tsx'
+import { parseArchitectTaskList } from './task-list.ts'
 
 const CARD_H = 116
 const COMPACT_H = 92
 const LEVEL_GAP = 64
 const NARROW = 620
+const TASK_LIST_GAP = 10
+const TASK_LIST_FALLBACK_HEIGHT = 220
+const TASK_LIST_COMPACT_FALLBACK_HEIGHT = 170
+
+function hasTaskList(content: string | undefined): boolean {
+  return parseArchitectTaskList(content).length > 0
+}
+
+function ArchitectTaskList({
+  content,
+  compact = false,
+  onHeightChange,
+  onEmpty,
+}: {
+  content: string | undefined
+  compact?: boolean
+  onHeightChange: (height: number) => void
+  onEmpty: () => void
+}): ReactNode {
+  const listRef = useRef<HTMLElement | null>(null)
+  useEffect(() => {
+    const list = listRef.current
+    if (list === null) {
+      onEmpty()
+      return undefined
+    }
+    const update = (): void => onHeightChange(list.getBoundingClientRect().height)
+    update()
+    if (typeof ResizeObserver !== 'function') return undefined
+    const observer = new ResizeObserver(update)
+    observer.observe(list)
+    return () => observer.disconnect()
+  }, [content, compact, onHeightChange, onEmpty])
+
+  const tasks = content?.trim()
+  if (!tasks) return null
+  const items = parseArchitectTaskList(tasks)
+  if (items.length === 0) return null
+  return (
+    <section ref={listRef} className={'atnet-architect-tasks' + (compact ? ' atnet-architect-tasks-compact' : '')} aria-label="架构师任务列表">
+      <div className="atnet-architect-tasks-title">
+        <IconWorkspaceTreeOutlineRegular size={13} />
+        <span>架构师任务列表</span>
+        <span className="atnet-architect-tasks-count">{items.length}</span>
+      </div>
+      <div className="atnet-architect-tasks-body">
+        {items.map((task, index) => (
+          <div
+            className={'atnet-architect-task' + (task.active ? ' atnet-architect-task-active' : '')}
+            aria-current={task.active ? 'true' : undefined}
+            key={`${index}:${task.title}`}
+          >
+            <div className="atnet-architect-task-title">{task.title}</div>
+            {task.note === undefined ? null : <div className="atnet-architect-task-note">{task.note}</div>}
+          </div>
+        ))}
+      </div>
+    </section>
+  )
+}
 
 interface SnapshotFace {
   getSnapshot(): unknown
@@ -182,17 +243,18 @@ function narrowPathBetween(
   ].join(' ')
 }
 
-function layoutForest(forest: AgentNetworkForest, width: number, compact: boolean): NetworkLayout {
+function layoutForest(forest: AgentNetworkForest, width: number, compact: boolean, taskBoxHeight = 0): NetworkLayout {
   const cardH = compact ? COMPACT_H : CARD_H
   const narrow = width < NARROW || forest.nodes.length > 7
+  const topOffset = taskBoxHeight > 0 ? 18 + taskBoxHeight + TASK_LIST_GAP : 18
   if (narrow) {
     const cardW = Math.max(210, Math.min(330, width - 28))
     const points = forest.nodes.map((node, index) => ({
       node,
       x: width / 2,
-      y: 18 + index * (cardH + 22),
+      y: topOffset + index * (cardH + 22),
     }))
-    return { points, height: Math.max(cardH + 36, 18 + points.length * (cardH + 22)), cardW, cardH, narrow }
+    return { points, height: Math.max(cardH + 36, topOffset + points.length * (cardH + 22)), cardW, cardH, narrow }
   }
   const groups = new Map<number, AgentNetworkNode[]>()
   for (const node of forest.nodes) {
@@ -210,13 +272,13 @@ function layoutForest(forest: AgentNetworkForest, width: number, compact: boolea
       points.push({
         node,
         x: width / 2 - groupWidth / 2 + cardW / 2 + index * (cardW + gap),
-        y: 18 + depth * (cardH + LEVEL_GAP),
+        y: topOffset + depth * (cardH + LEVEL_GAP),
       })
     })
   }
   return {
     points,
-    height: Math.max(cardH + 36, 18 + (groups.size - 1) * (cardH + LEVEL_GAP) + cardH),
+    height: Math.max(cardH + 36, topOffset + (groups.size - 1) * (cardH + LEVEL_GAP) + cardH),
     cardW,
     cardH,
     narrow,
@@ -239,6 +301,7 @@ export function AgentNetworkCard({
   const [width, setWidth] = useState(0)
   const [hovered, setHovered] = useState<string | null>(null)
   const [expanded, setExpanded] = useState(false)
+  const [taskListHeight, setTaskListHeight] = useState(0)
 
   useEffect(() => {
     const stage = stageRef.current
@@ -251,10 +314,35 @@ export function AgentNetworkCard({
     return () => observer.disconnect()
   }, [])
 
-  const layout = useMemo(
-    () => forest === null || width <= 0 ? null : layoutForest(forest, width, compact),
-    [compact, forest, width],
+  const updateTaskListHeight = useMemo(
+    () => (height: number) => setTaskListHeight(previous => previous === height ? previous : height),
+    [],
   )
+  const clearTaskListHeight = useMemo(
+    () => () => setTaskListHeight(previous => previous === 0 ? previous : 0),
+    [],
+  )
+  const hasTasks = forest !== null && hasTaskList(forest.taskList)
+  const reservedTaskHeight = hasTasks
+    ? taskListHeight > 0
+      ? taskListHeight
+      : compact ? TASK_LIST_COMPACT_FALLBACK_HEIGHT : TASK_LIST_FALLBACK_HEIGHT
+    : 0
+  const layout = useMemo(
+    () => forest === null || width <= 0 ? null : layoutForest(forest, width, compact, reservedTaskHeight),
+    [compact, forest, reservedTaskHeight, width],
+  )
+  const rootPoint = layout?.points.find(point => point.node.id === forest?.nodes[0]?.id)
+  const rootWidth = rootPoint === undefined || layout === null
+    ? 0
+    : Math.max(layout.cardW, Math.min(width - 16, 330))
+  const rootStyle: CSSProperties | undefined = rootPoint === undefined || layout === null || !hasTasks
+    ? undefined
+    : {
+        left: Math.max(8, Math.min(width - rootWidth - 8, rootPoint.x - rootWidth / 2)),
+        top: Math.max(8, rootPoint.y - reservedTaskHeight - TASK_LIST_GAP),
+        width: rootWidth,
+      }
   const focus = hovered ?? selectedId ?? null
   const nodeById = useMemo(() => new Map((forest?.nodes ?? []).map(node => [node.id, node])), [forest])
   const linked = useMemo(() => {
@@ -369,6 +457,18 @@ export function AgentNetworkCard({
                 onOpen={onOpen}
               />
             ))}
+            {rootStyle === undefined ? null : (
+              <div className="atnet-architect-tasks-anchor" style={rootStyle}>
+                {hasTasks ? (
+                  <ArchitectTaskList
+                    content={forest.taskList}
+                    compact={compact}
+                    onHeightChange={updateTaskListHeight}
+                    onEmpty={clearTaskListHeight}
+                  />
+                ) : null}
+              </div>
+            )}
           </div>
         )}
       </div>

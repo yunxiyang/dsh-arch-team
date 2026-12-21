@@ -32,6 +32,7 @@ export type AgentNetworkRuntimeState = 'idle' | 'running' | 'waiting'
 export interface AgentNetworkLiveState {
   activeTask: boolean
   waitingUser: boolean
+  taskList?: string | undefined
   entries: {
     node: string
     peer: string
@@ -61,6 +62,7 @@ export interface AgentNetworkForest {
   edges: AgentNetworkEdge[]
   activeTask: boolean
   waitingUser: boolean
+  taskList?: string | undefined
 }
 
 const CATEGORY_COLORS: Record<AgentNetworkCategory, string> = {
@@ -311,6 +313,7 @@ export function applyAgentNetworkState(
     ...forest,
     activeTask: live.activeTask,
     waitingUser: live.waitingUser,
+    taskList: (live.taskList ?? '').trim(),
     nodes: forest.nodes.map((node) => {
       const role = roles.get(node.id)
       const ledgerBalance = role === undefined

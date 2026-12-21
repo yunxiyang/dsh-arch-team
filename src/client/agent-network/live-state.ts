@@ -52,6 +52,7 @@ function liveStateOf(value: unknown): AgentNetworkLiveState | null {
   return {
     activeTask: state.activeTask === true,
     waitingUser: state.waitingUser === true,
+    taskList: typeof state.taskList === 'string' ? state.taskList : '',
     entries,
     agents: normalizedAgents,
     model: normalizedModel,

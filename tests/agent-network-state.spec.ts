@@ -5,6 +5,7 @@ import {
   type AgentNetworkForest,
 } from '../src/client/agent-network/model.ts'
 import { sessionStatusOf } from '../src/client/agent-network/status.ts'
+import { parseArchitectTaskList } from '../src/client/agent-network/task-list.ts'
 
 function forest(): AgentNetworkForest {
   return {
@@ -84,5 +85,33 @@ describe('agent network working state', () => {
     }, 'architect')
 
     expect(snapshot?.nodes.map(node => node.label)).toEqual(['architect', 'commander', 'searcher'])
+  })
+
+  it('shows the architect task list separately from the network nodes', () => {
+    const current = forest()
+    const next = applyAgentNetworkState(current, {
+      activeTask: true,
+      waitingUser: false,
+      taskList: 'tasks',
+      entries: [],
+      agents: {},
+    })
+    expect(next?.taskList).toBe('tasks')
+    expect(next?.nodes).toEqual(current.nodes)
+  })
+
+  it('parses task titles, notes, and active state from JSON or field lines', () => {
+    expect(parseArchitectTaskList(JSON.stringify([
+      { title: '当前任务', note: '正在推进', active: true },
+      { title: '后续任务', note: '等当前任务结束', active: false },
+    ]))).toEqual([
+      { title: '当前任务', note: '正在推进', active: true },
+      { title: '后续任务', note: '等当前任务结束', active: false },
+    ])
+    expect(parseArchitectTaskList('- title: 当前任务\n  note: 正在推进\n  active: true'))
+      .toEqual([{ title: '当前任务', note: '正在推进', active: true }])
+    expect(parseArchitectTaskList('```json\n[{"title":"当前任务","active":true}]\n```'))
+      .toEqual([{ title: '当前任务', active: true }])
+    expect(parseArchitectTaskList('free text')).toEqual([])
   })
 })

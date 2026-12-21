@@ -469,6 +469,94 @@ export const agentNetworkStyles = String.raw`
 .atnet-card-unframed.atnet-network-waiting {
   background: linear-gradient(180deg, color-mix(in srgb, #8d68d8 8%, transparent), transparent 38%);
 }
+.atnet-architect-tasks {
+  box-sizing: border-box;
+  flex: none;
+  max-height: 280px;
+  min-width: 0;
+  margin: 0;
+  padding: 10px 12px 11px;
+  overflow: auto;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-primary);
+  font-size: 11px;
+  line-height: 1.5;
+  box-shadow: 0 3px 12px color-mix(in srgb, var(--color-neutral-500) 12%, transparent);
+}
+.atnet-architect-tasks-compact {
+  max-height: 218px;
+  padding: 7px 10px 8px;
+}
+.atnet-architect-tasks-anchor {
+  position: absolute;
+  box-sizing: border-box;
+  z-index: 2;
+  pointer-events: none;
+}
+.atnet-architect-tasks-anchor > * {
+  pointer-events: auto;
+}
+.atnet-architect-tasks-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 7px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0;
+}
+.atnet-architect-tasks-count {
+  margin-left: auto;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.atnet-architect-tasks-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.atnet-architect-task {
+  min-width: 0;
+  padding: 6px 9px;
+  border-left: 2px solid var(--dsw-alias-border-l1);
+  border-radius: 0 5px 5px 0;
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 90%, transparent);
+  color: var(--dsw-alias-label-secondary);
+}
+.atnet-architect-task-active {
+  border-left-color: #4f7cff;
+  background: color-mix(in srgb, #4f7cff 12%, var(--dsw-alias-bg-layer-1));
+  color: var(--dsw-alias-label-primary);
+}
+.atnet-architect-task-title {
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.4;
+}
+.atnet-architect-task-note {
+  margin-top: 3px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
+.atnet-architect-task-active .atnet-architect-task-title {
+  color: #3167e8;
+}
+.atnet-architect-task-active .atnet-architect-task-note {
+  color: color-mix(in srgb, var(--dsw-alias-label-primary) 80%, transparent);
+}
 .atnet-card-unframed .atnet-stage {
   flex: 1 1 auto;
   min-height: 0;

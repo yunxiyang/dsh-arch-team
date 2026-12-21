@@ -24,6 +24,7 @@ interface LedgerSnapshot {
   role: string
   activeTask: boolean
   waitingUser: boolean
+  taskList: string
   total: number
   entries: {
     node: LedgerNode
@@ -149,6 +150,7 @@ async function snapshotOf(
     role: state.role,
     activeTask: root.activeTask === true,
     waitingUser: root.waitingUser === true,
+    taskList: root.taskList ?? '',
     total: ledger.total(rootId),
     entries: ledger.entries(rootId),
     agents,
