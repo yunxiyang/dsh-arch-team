@@ -33,7 +33,7 @@ function createSession(id: string): Session {
   return SessionImpl.fromData(data, { mode: 'create' })
 }
 
-function fixture(preset = 'arch-team-executor', options: { freshSession?: boolean } = { freshSession: true }) {
+function fixture(preset = 'arch-team-executor') {
   const session = createSession('member-1')
   let requestHandler: RequestHandler | undefined
   let eventHandler: EventHandler | undefined
@@ -67,7 +67,7 @@ function fixture(preset = 'arch-team-executor', options: { freshSession?: boolea
   const logger = { info: vi.fn() }
   const agentPresets = { composedPreset: vi.fn(() => preset) }
   const boundary = new MemberBoundary({ logger, agentPresets } as never, checkpoint)
-  const dispose = boundary.install(agent, { freshSession: options.freshSession === true })
+  const dispose = boundary.install(agent)
 
   const runRequest = async (turn: number, step: number) => {
     const handler = requestHandler
@@ -112,55 +112,23 @@ function boundaryEvents(session: Session) {
 }
 
 describe('member notify boundary', () => {
-  it('injects one fake notify_commander call pair at specialist startup', async () => {
+  it('does not inject on new-session startup or ordinary requests', async () => {
     const f = fixture('arch-team-executor')
     openStep(f.session, 1, 1)
 
     await f.runRequest(1, 1)
-
-    const surface = f.session.snapshotEvents().filter(event => event.surfaceOp !== undefined)
-    expect(surface.map(event => event.type)).toEqual([
-      'system/message',
-      'assistant/message',
-      'tool/result',
-    ])
-    const events = boundaryEvents(f.session)
-    expect(events.map(event => event.type)).toEqual(['assistant/message', 'tool/call', 'tool/result'])
-    const assistant = events[0]
-    if (assistant?.type !== 'assistant/message') throw new Error('missing boundary assistant message')
-    expect(assistant.data.message.content).toContainEqual(expect.objectContaining({
-      type: 'tool-call',
-      name: 'notify_commander',
-    }))
-    expect(f.session.deriveMessages().map(message => message.role)).toEqual(['system', 'assistant', 'tool'])
-    expect(f.resetAnchor).toHaveBeenCalledWith(f.agent)
-    expect(f.logger.info).toHaveBeenCalledWith(expect.stringContaining('injected notify_commander boundary'))
-    expect(f.assemble).toHaveBeenCalledTimes(1)
-    expect(f.systemUpdates).toHaveBeenCalledWith(false)
-
     await f.runRequest(1, 1)
-    expect(boundaryEvents(f.session)).toHaveLength(3)
+    await f.runRequest(1, 2)
+    expect(boundaryEvents(f.session)).toHaveLength(0)
+    expect(f.session.deriveMessages()).toEqual([])
+    expect(f.resetAnchor).not.toHaveBeenCalled()
+    expect(f.logger.info).not.toHaveBeenCalled()
+    expect(f.assemble).not.toHaveBeenCalled()
   })
 
-  it('injects notify_architect for the commander', async () => {
-    const f = fixture('arch-team-commander')
-    openStep(f.session, 1, 1)
-
-    await f.runRequest(1, 1)
-
-    const assistant = boundaryEvents(f.session).find(event => event.type === 'assistant/message')
-    if (assistant?.type !== 'assistant/message') throw new Error('missing boundary assistant message')
-    expect(assistant.data.message.content).toContainEqual(expect.objectContaining({
-      type: 'tool-call',
-      name: 'notify_architect',
-    }))
-    expect(f.logger.info).toHaveBeenCalledWith(expect.stringContaining('injected notify_architect boundary'))
-  })
-
-  it('injects a new boundary after a successful compaction and not after a failed one', async () => {
+  it('labels the notify_commander boundary on successful compaction only', async () => {
     const f = fixture('arch-team-reviewer')
     openStep(f.session, 1, 1)
-    await f.runRequest(1, 1)
     closeStep(f.session, 1, 1)
 
     f.emitEvent({
@@ -169,7 +137,7 @@ describe('member notify boundary', () => {
     })
     openStep(f.session, 2, 1)
     await f.runRequest(2, 1)
-    expect(boundaryEvents(f.session)).toHaveLength(3)
+    expect(boundaryEvents(f.session)).toHaveLength(0)
     closeStep(f.session, 2, 1)
 
     f.emitEvent({
@@ -178,9 +146,43 @@ describe('member notify boundary', () => {
     })
     openStep(f.session, 3, 1)
     await f.runRequest(3, 1)
-    expect(boundaryEvents(f.session)).toHaveLength(6)
-    expect(f.resetAnchor).toHaveBeenCalledTimes(2)
+    expect(boundaryEvents(f.session)).toHaveLength(3)
+    const events = boundaryEvents(f.session)
+    const assistant = events[0]
+    if (assistant?.type !== 'assistant/message') throw new Error('missing boundary assistant message')
+    expect(assistant.data.message.content).toContainEqual(expect.objectContaining({
+      type: 'tool-call',
+      name: 'notify_commander',
+      arguments: JSON.stringify({ goal: '压缩成功', status: '压缩成功' }),
+    }))
+    const result = events[2]
+    if (result?.type !== 'tool/result') throw new Error('missing boundary tool result')
+    expect(result.data.message.content).toEqual([{ type: 'text', text: '压缩成功' }])
+    expect(f.resetAnchor).toHaveBeenCalledTimes(1)
     expect(f.assemble).toHaveBeenCalledTimes(1)
+  })
+
+  it('uses notify_architect for the commander boundary after successful compaction', async () => {
+    const f = fixture('arch-team-commander')
+    openStep(f.session, 1, 1)
+    await f.runRequest(1, 1)
+    closeStep(f.session, 1, 1)
+    expect(boundaryEvents(f.session)).toHaveLength(0)
+    f.emitEvent({ type: 'compaction/end', data: { compactionId: 'ok', turn: null } })
+    openStep(f.session, 2, 1)
+    await f.runRequest(2, 1)
+    const events = boundaryEvents(f.session)
+    expect(events).toHaveLength(3)
+    const assistant = events[0]
+    if (assistant?.type !== 'assistant/message') throw new Error('missing boundary assistant message')
+    expect(assistant.data.message.content).toContainEqual(expect.objectContaining({
+      type: 'tool-call',
+      name: 'notify_architect',
+      arguments: JSON.stringify({ goal: '压缩成功', status: '压缩成功' }),
+    }))
+    const result = events[2]
+    if (result?.type !== 'tool/result') throw new Error('missing boundary tool result')
+    expect(result.data.message.content).toEqual([{ type: 'text', text: '压缩成功' }])
   })
 
   it('does not inject for the architect preset', async () => {
@@ -193,8 +195,8 @@ describe('member notify boundary', () => {
     expect(f.resetAnchor).not.toHaveBeenCalled()
   })
 
-  it('does not inject on resumed or existing session activation without compaction', async () => {
-    const f = fixture('arch-team-executor', { freshSession: false })
+  it('does not inject on a resumed session without compaction', async () => {
+    const f = fixture('arch-team-executor')
     openStep(f.session, 1, 1)
 
     await f.runRequest(1, 1)
@@ -205,20 +207,8 @@ describe('member notify boundary', () => {
     expect(f.resetAnchor).not.toHaveBeenCalled()
   })
 
-  it('injects only once across ordinary requests and repeated requests', async () => {
+  it('injects once after compaction on a resumed session', async () => {
     const f = fixture('arch-team-executor')
-    openStep(f.session, 1, 1)
-
-    await f.runRequest(1, 1)
-    await f.runRequest(1, 2)
-    await f.runRequest(2, 1)
-
-    expect(boundaryEvents(f.session)).toHaveLength(3)
-    expect(f.resetAnchor).toHaveBeenCalledTimes(1)
-  })
-
-  it('still injects after successful compaction on a resumed session and not after failed compaction', async () => {
-    const f = fixture('arch-team-executor', { freshSession: false })
     openStep(f.session, 1, 1)
     await f.runRequest(1, 1)
     expect(boundaryEvents(f.session)).toHaveLength(0)
@@ -241,6 +231,8 @@ describe('member notify boundary', () => {
     expect(f.resetAnchor).toHaveBeenCalledTimes(1)
 
     await f.runRequest(3, 2)
+    expect(boundaryEvents(f.session)).toHaveLength(3)
+    await f.runRequest(4, 1)
     expect(boundaryEvents(f.session)).toHaveLength(3)
   })
 })

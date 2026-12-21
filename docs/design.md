@@ -144,7 +144,7 @@ report_architect_failure
 
 `correct_commander(content)` 由架构师向正在工作的指挥官发送方向纠正，直接插入指挥官下一步（steer），不结清 `work`、不改变账本；只在活动团队工作且 architect↔commander 的 `work` 仍开放时可用（`activeTask=true` 且 `balance(architect→commander, work)≠0`），团队任务结束后拒绝纠正。
 
-上下文检查点（24K）：`commander` 与五个专业成员（不含 architect）各自每 turn 建立上下文锚点、每 step 观察；增长达到 24,000 tokens 后全局 `tools.guard` 阻止除其阶段通知工具（`notify_architect` / `notify_commander`）外的其它工具，并记录被挡的原始工具调用。对应阶段通知成功后重置 anchor（turn/检查点后的首次观察重锚）并把被挡调用原样返回、恢复执行。角色启动以及每次成功 `compaction/end`（无 error）后，在首个实际模型请求前注入一对假的阶段通知调用与结果作为新的上下文边界；失败压缩不重置、不注入。
+上下文检查点（24K）：`commander` 与五个专业成员（不含 architect）各自每 turn 建立上下文锚点、每 step 观察；增长达到 24,000 tokens 后全局 `tools.guard` 阻止除其阶段通知工具（`notify_architect` / `notify_commander`）外的其它工具，并记录被挡的原始工具调用。对应阶段通知成功后重置 anchor（turn/检查点后的首次观察重锚）并把被挡调用原样返回、恢复执行。每次成功 `compaction/end`（无 error）后，在首个实际模型请求前注入一对假的阶段通知调用与结果，参数和结果都写“压缩成功”；失败压缩不重置、不注入，创建和恢复会话时不注入。
 
 通知路由：成员 `notify_commander` 用 steer 送到指挥官下一 step；指挥官 `notify_architect` 投递到架构师 `next-turn`（运行中不插入当前 turn，空闲时经 followup 唤醒且不重复唤醒），连续尾部同源通知合并为一条批次消息并保持顺序、结构化 `notifications` 数组；架构师 `waiting_user` 时合并到 `next-step` 且不唤醒，真实用户回复后以 `arch-team-notify` 专属来源 deferred 注入（不视为用户输入、不丢弃）。
 
@@ -213,7 +213,7 @@ member_reply
 → task 结清
 ```
 
-`notify_commander` 可多次使用，总结自上一次调用之后到这次调用之前的 goal/status；发送后继续当前工作，不结束任务，不改变账本。`report_commander_result` / `report_commander_failure` 每次分派只允许一次，成功和失败都必须显式收口；最终结论或收口信息写入 `content`，不要求重复之前发送过的 `notify_commander`。
+`notify_commander` 可多次使用，汇报自最近一次 `notify_commander` 工具结果以来完成的进度和仍存在的问题；发送后继续当前工作，不结束任务，不改变账本。`report_commander_result` / `report_commander_failure` 每次分派只允许一次，成功和失败都必须显式收口；最终结论或收口信息写入 `content`，不要求重复之前发送过的 `notify_commander`。
 
 指挥官向架构师使用同样的阶段通知语义：`notify_architect` 可多次调用，不结清 `work`；`report_architect_result` / `report_architect_failure` 每次 `work` 只调用一次并结清 `work`，调用前所有成员 `task` 必须已结清。指挥官的通知按尾部同源批次合并后投递到架构师 `next-turn`；架构师等待用户时合并到 `next-step` 且不唤醒。
 

@@ -5,7 +5,6 @@ import type {} from '@deepseek-ai/dsh-workspace'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { CacheGuard } from './host/cache-guard.ts'
 import { ContextCheckpoint } from './host/context-checkpoint.ts'
-import { isFreshSessionStart } from './host/fresh-session.ts'
 import { MemberBoundary } from './host/member-boundary.ts'
 import { watchLedgerState } from './host/ledger-state.ts'
 import { replayContextProjectionDefinition } from './host/replay-context.ts'
@@ -89,7 +88,7 @@ export async function apply(ctx: Context): Promise<void> {
     return declared ?? composed ?? null
   }
 
-  function configure(agent: Agent, startSource?: string): ReturnType<typeof roleForPreset> {
+  function configure(agent: Agent): ReturnType<typeof roleForPreset> {
     const role = roleForPreset(declaredPreset(agent))
     if (role && disposers.has(agent)) return role
     disposers.get(agent)?.()
@@ -97,10 +96,9 @@ export async function apply(ctx: Context): Promise<void> {
     if (role) {
       const removeRole = installRole(agent, role, () => roleInstructionFor(store.rolePromptOverrides(), role))
       const removeTools = installTeamTools(agent, role, interactions, checkpoint)
-      const freshSession = startSource !== undefined && isFreshSessionStart(agent.session, startSource)
       const removeBoundary = role === 'commander' || role === 'explorer' || role === 'searcher'
         || role === 'executor' || role === 'reviewer' || role === 'operator'
-        ? boundary.install(agent, { freshSession })
+        ? boundary.install(agent)
         : undefined
       disposers.set(agent, () => { removeBoundary?.(); removeTools(); removeRole() })
     }
@@ -114,8 +112,8 @@ export async function apply(ctx: Context): Promise<void> {
     }
   }
 
-  ctx.on('agent/created', async ({ agent, source }) => {
-    const role = configure(agent, source)
+  ctx.on('agent/created', async ({ agent }) => {
+    const role = configure(agent)
     if (role) assertConfigured(agent, role)
     if (role && role !== 'architect') await team.bindCreatedMember(agent, role)
     return undefined

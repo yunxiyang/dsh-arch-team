@@ -93,7 +93,7 @@
 - 冷根和冷子成员恢复；
 - 人为制造坏账后的隔离与通知；
 - 24K 上下文检查点、tools.guard 拦截与被挡调用重放；
-- 角色启动/成功压缩后的 notify 边界注入（失败压缩不注入）；
+- 成功压缩后的 notify 边界注入（失败压缩、创建和恢复不注入）；
 - `notify_architect` 的 next-turn 合并与 waiting_user 下 next-step 暂存；
 - `correct_member` 的开放 task 校验与 `correct_commander` 的开放 work 校验。
 

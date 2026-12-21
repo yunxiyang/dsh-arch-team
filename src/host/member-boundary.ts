@@ -7,15 +7,8 @@ import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import type { ContextCheckpoint } from './context-checkpoint.ts'
 import { roleForPreset, type Role } from '../roles.ts'
 
-const BOUNDARY_ARGS = JSON.stringify({
-  goal: '上下文边界',
-  status: '从这里之后开始下一次总结',
-})
-
-const BOUNDARY_RESULT: Readonly<Record<'notify_commander' | 'notify_architect', string>> = {
-  notify_commander: '上下文边界。从这里开始留出下一次 notify_commander 的总结范围。',
-  notify_architect: '上下文边界。从这里开始留出下一次 notify_architect 的总结范围。',
-}
+const BOUNDARY_REASON = '压缩成功'
+const BOUNDARY_ARGS = JSON.stringify({ goal: BOUNDARY_REASON, status: BOUNDARY_REASON })
 
 function boundaryToolFor(role: Role | undefined): 'notify_commander' | 'notify_architect' | undefined {
   if (role === 'commander') return 'notify_architect'
@@ -25,7 +18,7 @@ function boundaryToolFor(role: Role | undefined): 'notify_commander' | 'notify_a
   return undefined
 }
 
-/** Injects a fake phase-notification call pair for a fresh session and after each successful compaction. */
+/** Injects a phase-notification boundary before the first request after successful compaction. */
 export class MemberBoundary {
   private readonly pending = new WeakSet<Agent>()
 
@@ -34,8 +27,7 @@ export class MemberBoundary {
     private readonly checkpoint: ContextCheckpoint,
   ) {}
 
-  install(agent: Agent, options: { readonly freshSession?: boolean } = {}): () => void {
-    if (options.freshSession === true) this.pending.add(agent)
+  install(agent: Agent): () => void {
     const stopCompaction = agent.ctx.on('session/event', (session, event) => {
       if (session !== agent.session
         || event.type !== 'compaction/end'
@@ -95,7 +87,7 @@ export class MemberBoundary {
     })
     const result = createToolResultMessage({
       callId,
-      content: [{ type: 'text', text: BOUNDARY_RESULT[toolName] }],
+      content: [{ type: 'text', text: BOUNDARY_REASON }],
       isError: false,
     })
 
@@ -123,7 +115,7 @@ export class MemberBoundary {
 
     this.pending.delete(agent)
     this.checkpoint.resetAnchor(agent)
-    this.ctx.logger.info(`arch-team injected ${toolName} boundary: session=${agent.id} turn=${turn} step=${step}`)
+    this.ctx.logger.info(`arch-team injected ${toolName} boundary: session=${agent.id} turn=${turn} step=${step} reason=${BOUNDARY_REASON}`)
   }
 
   private async commitSystemHead(

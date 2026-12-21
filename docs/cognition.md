@@ -43,7 +43,7 @@ dsh-arch-team 是一个运行在 DeepSeek Harness 上的固定团队插件。
    - `notify_commander`（阶段通知，可重复，不记账）
    - `report_commander_result` / `report_commander_failure`（最终收口，结清 task）
 
-`notify_architect` 与 `notify_commander` 只发送阶段通知（goal/status 非空），总结自上一次通知调用之后到这次调用之前的执行情况；它们不结束当前工作、不修改任务清单、不改变账本。指挥官运行中时 `notify_architect` 排到架构师 `next-turn`，连续尾部的同源通知合并为一批并保持顺序；架构师 `waiting_user` 时合并进 `next-step` 且不唤醒，真实用户回复后作为 `arch-team-notify` 专属来源注入。
+`notify_architect` 与 `notify_commander` 只发送阶段通知（goal/status 非空），汇报自最近一次工具结果以来完成的进度和仍存在的问题；它们不结束当前工作、不修改任务清单、不改变账本。指挥官运行中时 `notify_architect` 排到架构师 `next-turn`，连续尾部的同源通知合并为一批并保持顺序；架构师 `waiting_user` 时合并进 `next-step` 且不唤醒，真实用户回复后作为 `arch-team-notify` 专属来源注入。
 
 `correct_member(target, content)` 由指挥官向当前存在开放 task 的直属专业成员发送方向纠正；`correct_commander(content)` 由架构师向当前工作中的指挥官发送方向纠正。两者都直接插入目标的下一步（steer），不记账；纠正动作限定在活动团队工作内，`correct_member` 在发送前校验目标成员开放 task，`correct_commander` 在发送前校验当前 `work` 仍开放。
 
@@ -51,7 +51,7 @@ dsh-arch-team 是一个运行在 DeepSeek Harness 上的固定团队插件。
 
 新的 work 只要求当前没有开放的 work；`activeTask=true` 表示团队会话仍活动，不阻止开始下一项 work。指挥官向成员分派前，目标成员必须没有开放 task，也没有等待中的 question。
 
-工程师/指挥官和六类被检查点角色（commander 与五个专业成员）另有 24K 上下文检查点：每 turn 建锚点、每 step 观察，增长达到 24,000 tokens 后工具 guard 阻止除其阶段通知工具（`notify_architect` 或 `notify_commander`）外的工具并记录被挡调用；通知成功后重置锚点并把被挡调用原样返回恢复执行。角色启动及每次成功 compaction 后会注入一对假的阶段通知调用与结果作为上下文边界；失败压缩不注入新边界。
+工程师/指挥官和六类被检查点角色（commander 与五个专业成员）另有 24K 上下文检查点：每 turn 建锚点、每 step 观察，增长达到 24,000 tokens 后工具 guard 阻止除其阶段通知工具（`notify_architect` 或 `notify_commander`）外的工具并记录被挡调用；通知成功后重置锚点并把被挡调用原样返回恢复执行。每次成功 compaction 后会注入一对假的阶段通知调用与结果，内容为“压缩成功”；失败压缩不注入新边界。
 
 `delegate` 的交付类型与成员固定对应：document 给探索者，research 给检索员，code 给执行者，review 给审查官，operations 给操作员。混合交付拆成多次分派。成员收到与职责不符的任务时，用 `report_commander_failure` 退回并说明正确承接角色；指挥官据此重新路由。
 
@@ -61,7 +61,7 @@ dsh-arch-team 是一个运行在 DeepSeek Harness 上的固定团队插件。
 
 成员可以多次发送阶段通知：
 
-- `notify_commander(goal, status)`：总结自上一次 notify_commander 调用之后到这次调用之前的执行情况；发送后继续当前工作，不结束 task，不改变账本，以 steer 送到指挥官下一 step。
+- `notify_commander(goal, status)`：汇报自最近一次 notify_commander 工具结果以来完成的进度和仍存在的问题；发送后继续当前工作，不结束 task，不改变账本，以 steer 送到指挥官下一 step。
 
 成员结束一片工作时只收口一次：
 

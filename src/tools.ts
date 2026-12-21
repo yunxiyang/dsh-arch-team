@@ -14,7 +14,6 @@ const notifyOutput = {
   type: 'object',
   additionalProperties: false,
   properties: {
-    accepted: { type: 'boolean', required: true },
     interrupted: {
       type: 'array',
       required: true,
@@ -30,7 +29,6 @@ const notifyOutput = {
   },
 } as const
 function notifyRender(_args: unknown, value: {
-  accepted: boolean
   interrupted: readonly { name: string; arguments: string }[]
 }) {
   return [{
@@ -100,17 +98,17 @@ export function installTeamTools(
       },
     }), defineTool({
       name: 'notify_architect',
-      description: `向架构师发送一条阶段通知，总结上一次 notify_architect 调用之后到这次调用之前的执行情况（goal/status 均非空）。可多次调用；不结束当前 work，不改变任务清单或账本。goal、status 分别写目标与实际进度限制；通知不要求包含“本轮成员分工”。`,
+      description: '向架构师发送阶段汇报，不结束当前 work，不改变任务清单或账本。goal 写这段时间原本要完成什么，status 写实际完成了什么、还剩什么和有哪些限制。通知不要求包含“本轮成员分工”。',
       parameters: {
-        goal: { ...text, required: true, description: '自上一次 notify_architect 调用之后，这段时间原本要完成什么。' },
-        status: { ...text, required: true, description: '这段时间实际得到的结果、完成程度和限制；只写已经发生的结果。' },
+        goal: { ...text, required: true, description: '自最近一次 notify_architect 工具结果之后，这段时间原本要完成什么。' },
+        status: { ...text, required: true, description: '这段时间实际完成了什么、还剩什么和有哪些限制。' },
       },
       output: interruptibleOutput(),
       async execute(args, exec) {
         const interrupted = interruptedCalls(exec)
         await interactions.notifyArchitect(exec, args)
         checkpoint?.consume(exec.agent)
-        return { accepted: true as const, interrupted }
+        return { interrupted }
       },
     }), defineTool({
       name: 'report_architect_result',
@@ -263,17 +261,17 @@ export function installTeamTools(
       execute: ({ question }, exec) => interactions.askCommander(exec, { question }),
     }), defineTool({
       name: 'notify_commander',
-      description: '向指挥官发送一条阶段通知，总结上一次 notify_commander 调用之后到这次调用之前的执行情况（goal/status 均非空）。可多次调用；不结束当前 task，不改变任务清单或账本。',
+      description: '向指挥官发送阶段汇报，不结束当前 task，不改变任务清单或账本。goal 写这段时间原本要完成什么，status 写实际完成了什么、还剩什么和有哪些限制。',
       parameters: {
-        goal: { ...text, required: true, description: '自上一次 notify_commander 调用之后，这段时间原本要完成什么。' },
-        status: { ...text, required: true, description: '这段时间实际得到的结果、完成程度和限制；只写已经发生的结果。' },
+        goal: { ...text, required: true, description: '自最近一次 notify_commander 工具结果之后，这段时间原本要完成什么。' },
+        status: { ...text, required: true, description: '这段时间实际完成了什么、还剩什么和有哪些限制。' },
       },
       output: interruptibleOutput(),
       async execute(args, exec) {
         const interrupted = interruptedCalls(exec)
         await interactions.notifyCommander(exec, args)
         checkpoint?.consume(exec.agent)
-        return { accepted: true as const, interrupted }
+        return { interrupted }
       },
     }), defineTool({
       name: 'report_commander_result',

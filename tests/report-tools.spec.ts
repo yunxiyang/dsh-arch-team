@@ -30,6 +30,10 @@ describe('team report and notification tool boundaries', () => {
     const names = tools.map(tool => tool.name)
 
     expect(names).toContain('notify_architect')
+    const notify = tools.find(tool => tool.name === 'notify_architect')!
+    expect(notify.description).toContain('阶段汇报')
+    expect(notify.parameters.properties).toHaveProperty('goal')
+    expect(notify.parameters.properties).toHaveProperty('status')
     expect(names).toContain('correct_member')
     expect(tools.filter(tool => tool.name.startsWith('report_')).map(tool => tool.name)).toEqual([
       'report_architect_result',
@@ -84,11 +88,14 @@ describe('team report and notification tool boundaries', () => {
   it('keeps role prompts on the same notification and report boundaries', () => {
     expect(roleInstructions.architect).toContain('correct_commander')
     expect(roleInstructions.architect).toContain('notify_architect')
+    expect(roleInstructions.architect).toContain('最近一次 notify_architect 工具结果')
     expect(roleInstructions.architect).toContain('report_architect_result')
     expect(roleInstructions.architect).not.toContain('report_architect_msg')
     expect(roleInstructions.commander).toContain('notify_architect')
+    expect(roleInstructions.commander).toContain('最近一次 notify_architect 工具结果')
     expect(roleInstructions.commander).toContain('correct_member')
     expect(roleInstructions.commander).toContain('notify_commander')
+    expect(roleInstructions.commander).toContain('最近一次 notify_commander 工具结果')
     expect(roleInstructions.commander).toContain('report_architect_result')
     expect(roleInstructions.commander).toContain('report_commander_result')
     expect(roleInstructions.commander).toContain('## 本轮成员分工')
@@ -103,6 +110,7 @@ describe('team report and notification tool boundaries', () => {
       ['operator', roleInstructions.operator],
     ] as const) {
       expect(text).toContain('notify_commander')
+      expect(text).toContain('最近一次 notify_commander 工具结果')
       expect(text).toContain('report_commander_result')
       expect(text).not.toContain('report_commander_msg')
       expect(text).not.toContain('supplement')
@@ -145,7 +153,6 @@ describe('team report and notification tool boundaries', () => {
     expect(notifyCommander).toHaveBeenCalledWith(expect.anything(), args)
     expect(consume).toHaveBeenCalledWith(agent)
     expect(value).toEqual({
-      accepted: true,
       interrupted: [{ name: 'bash', arguments: '{"command":"pwd"}' }],
     })
     expect(tool.output.render(args, value as never)).toEqual([{
@@ -188,8 +195,36 @@ describe('team report and notification tool boundaries', () => {
     expect(notifyArchitect).toHaveBeenCalledWith(expect.anything(), args)
     expect(consume).toHaveBeenCalledWith(agent)
     expect(value).toEqual({
-      accepted: true,
       interrupted: [{ name: 'delegate', arguments: '{"target":"executor","delivery":"code","work":"x"}' }],
     })
+  })
+
+  it('returns only notification status when no tool call is interrupted', async () => {
+    const agent = {
+      ctx: {
+        tools: { register: () => () => undefined },
+      },
+    } as unknown as Agent
+    const checkpoint = {
+      interruptedOf: () => [],
+      consume: vi.fn(),
+    } as unknown as ContextCheckpoint
+
+    for (const [role, name, method] of [
+      ['executor', 'notify_commander', 'notifyCommander'],
+      ['commander', 'notify_architect', 'notifyArchitect'],
+    ] as const) {
+      const notify = vi.fn(async () => undefined)
+      const tools = toolsFor(role, checkpoint, { [method]: notify })
+      const tool = tools.find(candidate => candidate.name === name)!
+      const args = { goal: '检查结果', status: '已读取文件' }
+      const value = await tool.execute(args, {
+        agent,
+        signal: new AbortController().signal,
+      } as never)
+      expect(notify).toHaveBeenCalledWith(expect.anything(), args)
+      expect(value).toEqual({ interrupted: [] })
+      expect(tool.output.render(args, value as never)).toEqual([{ type: 'text', text: '已通知。' }])
+    }
   })
 })

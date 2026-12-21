@@ -390,7 +390,7 @@ export class Interactions {
       '本任务混合了多种交付时，整包退回，请指挥官拆成多次分派。',
       '',
       '需要指挥官决定时使用 ask_commander。',
-      '工作中途需要发送阶段通知时，使用 notify_commander(goal, status) 总结上一次 notify_commander 调用之后到这次调用之前的执行情况；发送后继续当前工作。',
+      '工作中途需要发送阶段通知时，使用 notify_commander(goal, status) 总结自最近一次 notify_commander 工具结果以来完成的进度和仍存在的问题；发送后继续当前工作。',
       '本次工作完成时使用 report_commander_result，无法完成时使用 report_commander_failure。每次分派只调用一次结果工具，最终结论或收口信息放在 content，前面发送过的 notify_commander 不需要重复。',
     ].join('\n'), exec.signal)
     await this.ledger.record(team.rootId, 'commander', input.target, 'task')
@@ -956,7 +956,7 @@ export class Interactions {
     const targetName = senderName === roleNames.commander ? roleNames.architect : roleNames.commander
     return [
       `${senderName} → ${targetName} · 阶段通知（${notifications.length} 条）`,
-      `来源：${senderName}`,
+      `来源：${senderName} Agent`,
       '',
       ...notifications.flatMap((notification, index) => [
         `[${index + 1}/${notifications.length}]`,
