@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  architectTurnSource,
   architectWakeAllowed,
   filterIgnoredSettlements,
   hasBusinessInput,
@@ -59,5 +60,12 @@ describe('waiting-user input partition', () => {
     expect(filtered).toEqual([runtime])
     expect(hasBusinessInput(filtered)).toBe(false)
     expect(hasBusinessInput([message('agent-message')])).toBe(true)
+  })
+
+  it('classifies architect turns from their admitted input', () => {
+    expect(architectTurnSource([message('arch-team-notify')])).toBe('notification')
+    expect(architectTurnSource([message('user')])).toBe('user')
+    expect(architectTurnSource([message('arch-team-notify'), message('user')])).toBe('user')
+    expect(architectTurnSource([message('working-directory')])).toBe('other')
   })
 })

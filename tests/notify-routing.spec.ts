@@ -116,7 +116,9 @@ function fixture(input: {
     agent: caller,
     signal,
   } as ToolRunContext
+  const architectAgent = target as unknown as Agent
   return {
+    architectAgent,
     caller,
     ctx,
     exec,
@@ -226,6 +228,62 @@ describe('notify_architect routing', () => {
     const f = fixture({ role: 'commander' })
     await expect(f.interactions.notifyArchitect(f.exec, { goal: ' ', status: 'x' }))
       .rejects.toMatchObject({ code: 'ARCH_BAD_CALL' })
+  })
+
+  it('keeps a user-triggered architect turn separate from notifications', async () => {
+    const f = fixture({ role: 'commander' })
+    f.interactions.classifyArchitectTurn(f.architectAgent, 1, [{ source: { kind: 'user' } }] as never)
+
+    await f.interactions.notifyArchitect(f.exec, { goal: '目标一', status: '状态一' })
+    await f.interactions.notifyArchitect(f.exec, { goal: '目标二', status: '状态二' })
+
+    expect(f.target.send).not.toHaveBeenCalled()
+    expect(f.target.followup).toHaveBeenCalledOnce()
+    expect(f.nextTurn).toHaveLength(1)
+    expect(f.nextStep).toHaveLength(0)
+  })
+
+  it('steers new notifications to the next step of a notification-triggered architect turn', async () => {
+    const f = fixture({ role: 'commander' })
+    f.interactions.classifyArchitectTurn(f.architectAgent, 1, [{ source: { kind: 'arch-team-notify' } }] as never)
+
+    await f.interactions.notifyArchitect(f.exec, { goal: '目标一', status: '状态一' })
+    await f.interactions.notifyArchitect(f.exec, { goal: '目标二', status: '状态二' })
+
+    expect(f.target.followup).not.toHaveBeenCalled()
+    expect(f.target.send).toHaveBeenCalledTimes(1)
+    expect(f.target.send).toHaveBeenCalledWith(expect.any(Object), 'next-step', false)
+    expect(f.replace).toHaveBeenCalledOnce()
+    expect(f.nextStep).toHaveLength(1)
+    if (f.nextStep[0]?.source.kind === 'arch-team-notify') {
+      expect(f.nextStep[0].source.notifications).toEqual([
+        { goal: '目标一', status: '状态一' },
+        { goal: '目标二', status: '状态二' },
+      ])
+    }
+  })
+
+  it('returns notifications to next-turn once user input belongs to an architect turn', async () => {
+    const f = fixture({ role: 'commander' })
+    f.interactions.classifyArchitectTurn(f.architectAgent, 1, [{ source: { kind: 'arch-team-notify' } }] as never)
+    f.interactions.classifyArchitectTurn(f.architectAgent, 1, [{ source: { kind: 'user' } }] as never)
+    f.interactions.classifyArchitectTurn(f.architectAgent, 1, [{ source: { kind: 'working-directory' } }] as never)
+
+    await f.interactions.notifyArchitect(f.exec, { goal: '目标', status: '状态' })
+
+    expect(f.target.send).not.toHaveBeenCalled()
+    expect(f.target.followup).toHaveBeenCalledOnce()
+  })
+
+  it('does not let a new architect turn inherit the previous notification origin', async () => {
+    const f = fixture({ role: 'commander' })
+    f.interactions.classifyArchitectTurn(f.architectAgent, 1, [{ source: { kind: 'arch-team-notify' } }] as never)
+    f.interactions.classifyArchitectTurn(f.architectAgent, 2, [{ source: { kind: 'working-directory' } }] as never)
+
+    await f.interactions.notifyArchitect(f.exec, { goal: '目标', status: '状态' })
+
+    expect(f.target.send).not.toHaveBeenCalled()
+    expect(f.target.followup).toHaveBeenCalledOnce()
   })
 })
 

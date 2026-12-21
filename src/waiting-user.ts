@@ -12,6 +12,12 @@ interface SourcedMessage {
   }
 }
 
+/** Whether the current architect turn was started by user input or team traffic. */
+export function architectTurnSource(messages: readonly SourcedMessage[]): 'user' | 'notification' | 'other' {
+  if (messages.some(message => message.source.kind === 'user')) return 'user'
+  return messages.some(message => message.source.kind === 'arch-team-notify') ? 'notification' : 'other'
+}
+
 export interface WaitingInput<T extends SourcedMessage> {
   readonly user: readonly T[]
   readonly deferred: readonly T[]
