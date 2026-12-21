@@ -947,7 +947,7 @@ export class Interactions {
     }
     const message = this.notificationMessage(sender, [notification])
     if (steer) {
-      target.send(message, 'next-step', false)
+      target.steer(message)
       return
     }
     target.followup(message)

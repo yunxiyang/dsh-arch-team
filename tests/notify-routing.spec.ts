@@ -44,6 +44,9 @@ function fixture(input: {
       if (queue === 'next-turn') nextTurn.push(message)
       else nextStep.push(message)
     }),
+    steer: vi.fn((message: UserMessage) => {
+      nextStep.push(message)
+    }),
   }
   const nextTurn = target.inbox.nextTurn
   const nextStep = target.inbox.nextStep
@@ -180,7 +183,7 @@ describe('notify_architect routing', () => {
     })
 
     expect(f.target.followup).not.toHaveBeenCalled()
-    expect(f.target.send).toHaveBeenCalledWith(expect.any(Object), 'next-step', false)
+    expect(f.target.steer).toHaveBeenCalledWith(expect.any(Object))
   })
 
   it('merges consecutive notifications into one next-turn batch', async () => {
@@ -216,7 +219,7 @@ describe('notify_architect routing', () => {
     await f.interactions.notifyArchitect(f.exec, { goal: '目标一', status: '状态一' })
     await f.interactions.notifyArchitect(f.exec, { goal: '目标二', status: '状态二' })
 
-    expect(f.target.send).toHaveBeenCalledOnce()
+    expect(f.target.steer).toHaveBeenCalledOnce()
     expect(f.replace).toHaveBeenCalledOnce()
     expect(f.nextStep).toHaveLength(1)
     expect(f.nextTurn).toHaveLength(0)
@@ -251,8 +254,8 @@ describe('notify_architect routing', () => {
     await f.interactions.notifyArchitect(f.exec, { goal: '目标二', status: '状态二' })
 
     expect(f.target.followup).not.toHaveBeenCalled()
-    expect(f.target.send).toHaveBeenCalledTimes(1)
-    expect(f.target.send).toHaveBeenCalledWith(expect.any(Object), 'next-step', false)
+    expect(f.target.steer).toHaveBeenCalledTimes(1)
+    expect(f.target.steer).toHaveBeenCalledWith(expect.any(Object))
     expect(f.replace).toHaveBeenCalledOnce()
     expect(f.nextStep).toHaveLength(1)
     if (f.nextStep[0]?.source.kind === 'arch-team-notify') {
