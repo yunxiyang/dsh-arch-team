@@ -33,7 +33,7 @@ function createSession(id: string): Session {
   return SessionImpl.fromData(data, { mode: 'create' })
 }
 
-function fixture(preset = 'arch-team-executor') {
+function fixture(preset = 'arch-team-executor', options: { freshSession?: boolean } = { freshSession: true }) {
   const session = createSession('member-1')
   let requestHandler: RequestHandler | undefined
   let eventHandler: EventHandler | undefined
@@ -67,7 +67,7 @@ function fixture(preset = 'arch-team-executor') {
   const logger = { info: vi.fn() }
   const agentPresets = { composedPreset: vi.fn(() => preset) }
   const boundary = new MemberBoundary({ logger, agentPresets } as never, checkpoint)
-  const dispose = boundary.install(agent)
+  const dispose = boundary.install(agent, { freshSession: options.freshSession === true })
 
   const runRequest = async (turn: number, step: number) => {
     const handler = requestHandler
@@ -191,5 +191,56 @@ describe('member notify boundary', () => {
 
     expect(boundaryEvents(f.session)).toHaveLength(0)
     expect(f.resetAnchor).not.toHaveBeenCalled()
+  })
+
+  it('does not inject on resumed or existing session activation without compaction', async () => {
+    const f = fixture('arch-team-executor', { freshSession: false })
+    openStep(f.session, 1, 1)
+
+    await f.runRequest(1, 1)
+    await f.runRequest(1, 2)
+    await f.runRequest(2, 1)
+
+    expect(boundaryEvents(f.session)).toHaveLength(0)
+    expect(f.resetAnchor).not.toHaveBeenCalled()
+  })
+
+  it('injects only once across ordinary requests and repeated requests', async () => {
+    const f = fixture('arch-team-executor')
+    openStep(f.session, 1, 1)
+
+    await f.runRequest(1, 1)
+    await f.runRequest(1, 2)
+    await f.runRequest(2, 1)
+
+    expect(boundaryEvents(f.session)).toHaveLength(3)
+    expect(f.resetAnchor).toHaveBeenCalledTimes(1)
+  })
+
+  it('still injects after successful compaction on a resumed session and not after failed compaction', async () => {
+    const f = fixture('arch-team-executor', { freshSession: false })
+    openStep(f.session, 1, 1)
+    await f.runRequest(1, 1)
+    expect(boundaryEvents(f.session)).toHaveLength(0)
+
+    f.emitEvent({
+      type: 'compaction/end',
+      data: { compactionId: 'failed', turn: null, error: 'boom' },
+    })
+    openStep(f.session, 2, 1)
+    await f.runRequest(2, 1)
+    expect(boundaryEvents(f.session)).toHaveLength(0)
+
+    f.emitEvent({
+      type: 'compaction/end',
+      data: { compactionId: 'ok', turn: null },
+    })
+    openStep(f.session, 3, 1)
+    await f.runRequest(3, 1)
+    expect(boundaryEvents(f.session)).toHaveLength(3)
+    expect(f.resetAnchor).toHaveBeenCalledTimes(1)
+
+    await f.runRequest(3, 2)
+    expect(boundaryEvents(f.session)).toHaveLength(3)
   })
 })

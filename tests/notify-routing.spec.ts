@@ -163,7 +163,7 @@ describe('notify_architect routing', () => {
       }],
     })
     const text = message.content.map(block => block.text ?? '').join('')
-    expect(text).toContain('指挥官 → 指挥官 · 阶段通知（1 条）')
+    expect(text).toContain('指挥官 → 架构师 · 阶段通知（1 条）')
     expect(text).toContain('来源：指挥官')
     expect(text).toContain('目标：确认当前实现')
     expect(f.ledger.record).not.toHaveBeenCalled()
@@ -243,6 +243,8 @@ describe('notify_commander routing', () => {
     expect(sender).toBe(f.caller)
     expect(target).toBe(SessionId('commander-1'))
     expect((content as Array<{ text: string }>)[0]!.text).toContain('执行者 → 指挥官 · 阶段通知（1 条）')
+    expect((content as Array<{ text: string }>)[0]!.text).toContain('来源：执行者')
+    expect((content as Array<{ text: string }>)[0]!.text).not.toContain('架构师')
     expect((content as Array<{ text: string }>)[0]!.text).toContain('目标：实现工具')
     expect(options).toEqual({ signal: f.signal })
     expect(f.target.followup).not.toHaveBeenCalled()

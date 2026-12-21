@@ -953,8 +953,9 @@ export class Interactions {
   }
 
   private notificationText(senderName: string, notifications: readonly TeamNotification[]): string {
+    const targetName = senderName === roleNames.commander ? roleNames.architect : roleNames.commander
     return [
-      `${senderName} → 指挥官 · 阶段通知（${notifications.length} 条）`,
+      `${senderName} → ${targetName} · 阶段通知（${notifications.length} 条）`,
       `来源：${senderName}`,
       '',
       ...notifications.flatMap((notification, index) => [

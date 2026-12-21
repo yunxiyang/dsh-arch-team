@@ -25,7 +25,7 @@ function boundaryToolFor(role: Role | undefined): 'notify_commander' | 'notify_a
   return undefined
 }
 
-/** Injects a fake phase-notification call pair at agent startup and after each successful compaction. */
+/** Injects a fake phase-notification call pair for a fresh session and after each successful compaction. */
 export class MemberBoundary {
   private readonly pending = new WeakSet<Agent>()
 
@@ -34,8 +34,8 @@ export class MemberBoundary {
     private readonly checkpoint: ContextCheckpoint,
   ) {}
 
-  install(agent: Agent): () => void {
-    this.pending.add(agent)
+  install(agent: Agent, options: { readonly freshSession?: boolean } = {}): () => void {
+    if (options.freshSession === true) this.pending.add(agent)
     const stopCompaction = agent.ctx.on('session/event', (session, event) => {
       if (session !== agent.session
         || event.type !== 'compaction/end'
