@@ -234,7 +234,11 @@ describe('global role prompt storage', () => {
       storageDomain: {
         open: async () => ({
           global,
-          table: () => ({}),
+          table: () => ({
+            get: () => null,
+            put: async () => undefined,
+            entries: () => [][Symbol.iterator](),
+          }),
         }),
       },
     } as never)

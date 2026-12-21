@@ -5,7 +5,9 @@ import {
   archTeamDomainSpec,
   ledgerSchema,
   rolePromptOverridesSchema,
+  checkpointStateSchema,
   snapshotSchema,
+  type CheckpointState,
   type Ledger,
   type RolePromptOverrides,
   type Snapshot,
@@ -27,12 +29,13 @@ export class StateStore {
     private readonly domain: Domain<typeof archTeamDomainSpec>,
     private readonly table: KvTable<SessionId, Snapshot>,
     private readonly ledgerTable: KvTable<SessionId, Ledger>,
+    private readonly checkpointTable: KvTable<SessionId, CheckpointState>,
     private readonly global: Domain<typeof archTeamDomainSpec>['global'],
   ) {}
 
   static async open(ctx: Pick<Context, 'storageDomain'>): Promise<StateStore> {
     const domain = await ctx.storageDomain.open(archTeamDomainSpec)
-    return new StateStore(domain, domain.table('sessions'), domain.table('ledgers'), domain.global)
+    return new StateStore(domain, domain.table('sessions'), domain.table('ledgers'), domain.table('checkpoints'), domain.global)
   }
 
   withTeamLock<T>(rootId: SessionId, run: (tx: {
@@ -65,6 +68,15 @@ export class StateStore {
 
   readLedger(rootId: SessionId): Ledger | null {
     return this.ledgerTable.get(rootId) ?? null
+  }
+
+  readCheckpoint(sessionId: SessionId): CheckpointState | null {
+    return this.checkpointTable.get(sessionId) ?? null
+  }
+
+  async writeCheckpoint(sessionId: SessionId, state: CheckpointState): Promise<void> {
+    const parsed = checkpointStateSchema.parse(state)
+    await this.checkpointTable.put(sessionId, parsed)
   }
 
   rolePromptOverrides(): RolePromptOverrides {

@@ -90,6 +90,19 @@ const ledgerEntry = z.strictObject({
   balance: z.int(),
 })
 
+export const checkpointStateSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  anchorTokens: z.number().int().nonnegative(),
+  pending: z.boolean(),
+  reanchor: z.boolean(),
+  interrupted: z.array(z.strictObject({
+    name: z.string().min(1),
+    arguments: z.unknown(),
+  })),
+})
+
+export type CheckpointState = z.infer<typeof checkpointStateSchema>
+
 export const ledgerSchema = z.strictObject({
   schemaVersion: z.literal(1),
   revision: z.int().positive(),
@@ -118,5 +131,6 @@ export const archTeamDomainSpec = defineDomain({
   tables: {
     sessions: domainTable<SessionId, Snapshot>(snapshotSchema),
     ledgers: domainTable<SessionId, Ledger>(ledgerSchema),
+    checkpoints: domainTable<SessionId, CheckpointState>(checkpointStateSchema),
   },
 })
