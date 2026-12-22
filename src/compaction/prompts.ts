@@ -31,6 +31,8 @@ source_material 每行是一条 JSON 记录，包含 seq 和 type；消息记录
 
 const MEMORY_EXTRACTION_OUTPUT_PROMPT = `从 source_material 中选出能回答问题或构成不可缺少上下文的记录。
 
+当一条团队报告消息与紧随其后的 assistant 回复涉及同一事项时，以 assistant 回复中的结论、判断、决定和修正为主，团队报告只作为补充事实和细节。assistant 回复已经覆盖的内容不再重复保留。只有团队报告包含 assistant 回复未覆盖且对本次问题必要的信息时，才保留团队报告记录。两者冲突时，以 assistant 回复为准，不保留被 assistant 回复否定或修正的团队报告内容。多个记忆编号可以关联同一份原文。
+
 把相邻的相关记录合并为一段，按原始顺序返回各段的 seq 范围。如果相关记录之间夹着工具调用、任务列表、阶段通知等不相关内容，拆成多个范围，不要把整段带进来。不要改写记录内容。每个待核对的记忆编号都要放入 refs 或 irrelevantRefs；没有直接依据的编号放入 irrelevantRefs。
 
 只返回一个 JSON 对象：
