@@ -3,10 +3,27 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { CheckpointState } from '../src/state/schema.ts'
 import { CONTEXT_GROWTH_LIMIT, ContextCheckpoint } from '../src/host/context-checkpoint.ts'
 
-function fixture(preset = 'arch-team-executor') {
-  let totalTokens = 0
+function boundaryEvents(anchorTokens: number) {
+  return [
+    { type: 'compaction/end', data: {} },
+    {
+      type: 'assistant/message',
+      data: {
+        usage: {
+          inputTokens: anchorTokens,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+        },
+      },
+    },
+  ]
+}
+
+function fixture(preset = 'arch-team-executor', anchorTokens = 0) {
+  let totalTokens = anchorTokens
   const guards: Array<(execution: never) => string | undefined> = []
-  const session = { id: 'executor-1', snapshotEvents: () => [] }
+  const session = { id: 'executor-1', snapshotEvents: () => boundaryEvents(anchorTokens) }
   const agent = {
     id: 'executor-1',
     session,
@@ -44,10 +61,10 @@ function fixture(preset = 'arch-team-executor') {
 function fixtureWithStore(store: {
   readCheckpoint: (id: string) => CheckpointState | null
   writeCheckpoint: (id: string, state: CheckpointState) => Promise<void>
-}, preset = 'arch-team-executor') {
-  let totalTokens = 0
+}, preset = 'arch-team-executor', anchorTokens = 0) {
+  let totalTokens = anchorTokens
   const guards: Array<(execution: never) => string | undefined> = []
-  const session = { id: 'executor-1', snapshotEvents: () => [] }
+  const session = { id: 'executor-1', snapshotEvents: () => boundaryEvents(anchorTokens) }
   const agent = { id: 'executor-1', session, ctx: {} } as unknown as Agent
   const checkpoint = new ContextCheckpoint({
     tokenMeter: { measure: () => ({ totalTokens }) },
@@ -59,8 +76,7 @@ function fixtureWithStore(store: {
 
 describe('member context checkpoint', () => {
   it('triggers once when context growth first reaches 24K', () => {
-    const f = fixture()
-    f.setTokens(10_000)
+    const f = fixture('arch-team-executor', 10_000)
     f.checkpoint.observe(f.agent, 1, 1)
 
     f.setTokens(10_000 + CONTEXT_GROWTH_LIMIT - 1)
@@ -73,8 +89,7 @@ describe('member context checkpoint', () => {
   })
 
   it('reanchors after notify_commander and can trigger again after another 24K', () => {
-    const f = fixture()
-    f.setTokens(5_000)
+    const f = fixture('arch-team-executor', 5_000)
     f.checkpoint.observe(f.agent, 1, 1)
     f.setTokens(5_000 + CONTEXT_GROWTH_LIMIT)
     f.checkpoint.observe(f.agent, 1, 2)
@@ -93,8 +108,7 @@ describe('member context checkpoint', () => {
   })
 
   it('keeps the checkpoint anchor across turns and resumed Agent instances', () => {
-    const f = fixture()
-    f.setTokens(5_000)
+    const f = fixture('arch-team-executor', 5_000)
     f.checkpoint.observe(f.agent, 1, 1)
     f.setTokens(5_000 + CONTEXT_GROWTH_LIMIT)
     f.checkpoint.observe(f.agent, 1, 2)
@@ -113,7 +127,7 @@ describe('member context checkpoint', () => {
     expect(f.checkpoint.pendingOf(resumed)).toBe(true)
   })
 
-  it('bootstraps an old session from the last notify_architect or compaction boundary', () => {
+  it('bootstraps an old session from the last compaction boundary', async () => {
     const events = [
       { type: 'compaction/end', data: {} },
       {
@@ -134,14 +148,53 @@ describe('member context checkpoint', () => {
       writeCheckpoint: async (id: string, state: CheckpointState) => { persisted.set(id, state) },
     } as never)
     checkpoint.observe(agent, 1, 1)
-    expect(persisted.get('executor-1')?.anchorTokens).toBe(187_851)
+    await vi.waitFor(() => {
+      expect(persisted.get('executor-1')?.anchorTokens).toBe(187_851)
+    })
     expect(checkpoint.pendingOf(agent)).toBe(false)
     total = 211_851
     checkpoint.observe(agent, 2, 1)
     expect(checkpoint.pendingOf(agent)).toBe(true)
   })
 
-  it('restores the checkpoint anchor from storage after a process restart', () => {
+  it('bootstraps an old session from the last notify_architect result', async () => {
+    const events = [
+      { type: 'tool/call', data: { callId: 'notify-1', name: 'notify_architect' } },
+      {
+        type: 'tool/result',
+        data: {
+          message: {
+            source: { kind: 'tool', callId: 'notify-1' },
+            content: [{ type: 'text', text: '已通知。' }],
+          },
+        },
+      },
+      {
+        type: 'assistant/message',
+        data: { usage: { inputTokens: 80_600, outputTokens: 2_000, cacheReadTokens: 1_400, cacheWriteTokens: 0 } },
+      },
+    ]
+    const session = { id: 'executor-1', snapshotEvents: () => events }
+    const agent = { id: 'executor-1', session, ctx: {} } as unknown as Agent
+    const persisted = new Map<string, CheckpointState>()
+    let total = 84_000
+    const checkpoint = new ContextCheckpoint({
+      tokenMeter: { measure: () => ({ totalTokens: total }) },
+      tools: { guard: () => () => undefined },
+      agentPresets: { composedPreset: () => 'arch-team-commander' },
+    } as never, {
+      readCheckpoint: (id: string) => persisted.get(id) ?? null,
+      writeCheckpoint: async (id: string, state: CheckpointState) => { persisted.set(id, state) },
+    } as never)
+
+    checkpoint.observe(agent, 1, 1)
+    await vi.waitFor(() => {
+      expect(persisted.get('executor-1')?.anchorTokens).toBe(84_000)
+    })
+    expect(checkpoint.pendingOf(agent)).toBe(false)
+  })
+
+  it('restores the checkpoint anchor from storage after a process restart', async () => {
     const persisted = new Map<string, CheckpointState>()
     const store = {
       readCheckpoint: (id: string) => persisted.get(id) ?? null,
@@ -149,23 +202,24 @@ describe('member context checkpoint', () => {
         persisted.set(id, state)
       },
     }
-    const first = fixtureWithStore(store)
+    const first = fixtureWithStore(store, 'arch-team-executor', 5_000)
     first.setTokens(5_000)
     first.checkpoint.observe(first.agent, 1, 1)
     first.setTokens(5_000 + CONTEXT_GROWTH_LIMIT)
     first.checkpoint.observe(first.agent, 1, 2)
     expect(first.checkpoint.pendingOf(first.agent)).toBe(true)
-    expect(persisted.get('executor-1')).toMatchObject({ anchorTokens: 5_000, pending: true })
+    await vi.waitFor(() => {
+      expect(persisted.get('executor-1')).toMatchObject({ anchorTokens: 5_000, pending: true })
+    })
 
-    const second = fixtureWithStore(store)
+    const second = fixtureWithStore(store, 'arch-team-executor', 5_000)
     second.setTokens(5_000 + CONTEXT_GROWTH_LIMIT * 2)
     second.checkpoint.observe(second.agent, 2, 1)
     expect(second.checkpoint.pendingOf(second.agent)).toBe(true)
   })
 
   it('uses a global guard that denies guarded roles except their notify tool', () => {
-    const f = fixture('arch-team-executor')
-    f.setTokens(5_000)
+    const f = fixture('arch-team-executor', 5_000)
     f.checkpoint.observe(f.agent, 1, 1)
     f.setTokens(5_000 + CONTEXT_GROWTH_LIMIT)
     f.checkpoint.observe(f.agent, 1, 2)
@@ -188,8 +242,7 @@ describe('member context checkpoint', () => {
   })
 
   it('guards the commander with notify_architect and leaves the architect unguarded', () => {
-    const commander = fixture('arch-team-commander')
-    commander.setTokens(1_000)
+    const commander = fixture('arch-team-commander', 1_000)
     commander.checkpoint.observe(commander.agent, 1, 1)
     commander.setTokens(1_000 + CONTEXT_GROWTH_LIMIT)
     commander.checkpoint.observe(commander.agent, 1, 2)
@@ -201,12 +254,23 @@ describe('member context checkpoint', () => {
       .toContain('notify_architect')
     expect(guard({ name: 'notify_architect', agent: commander.agent } as never)).toBeUndefined()
 
-    const architect = fixture('arch-team-architect')
-    architect.setTokens(1_000)
+    const architect = fixture('arch-team-architect', 1_000)
     architect.checkpoint.observe(architect.agent, 1, 1)
     architect.setTokens(1_000 + CONTEXT_GROWTH_LIMIT)
     architect.checkpoint.observe(architect.agent, 1, 2)
     architect.checkpoint.installGuard()
     expect(architect.guards[0]!({ name: 'bash', arguments: {}, agent: architect.agent } as never)).toBeUndefined()
+  })
+
+  it('rejects checkpoint initialization when no boundary exists', () => {
+    const session = { id: 'executor-1', snapshotEvents: () => [] }
+    const agent = { id: 'executor-1', session, ctx: {} } as unknown as Agent
+    const checkpoint = new ContextCheckpoint({
+      tokenMeter: { measure: () => ({ totalTokens: 5_000 }) },
+      tools: { guard: () => () => undefined },
+      agentPresets: { composedPreset: () => 'arch-team-executor' },
+    } as never)
+
+    expect(() => checkpoint.observe(agent, 1, 1)).toThrow(/no notify_architect result or compaction boundary/)
   })
 })
