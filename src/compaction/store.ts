@@ -24,6 +24,7 @@ export interface MemoryRow {
   readonly sourceRef: string
   readonly eventTime: number
   readonly sourceSeq: number
+  readonly sourceSeqEnd: number | null
   readonly turn: number | null
   readonly step: number | null
 }
@@ -57,6 +58,21 @@ export interface SnapshotSlice {
   readonly sliceNumber: number
   readonly members: readonly (MemoryRow & { readonly ref: string })[]
   readonly text: string
+}
+
+export interface CompactionSegmentRange {
+  readonly sliceNumber: number
+  readonly attemptKey: string
+  readonly segmentIndex: number
+  readonly startSeq: number
+  readonly endSeq: number
+}
+
+export interface MemoryReferenceEntry {
+  readonly ref: string
+  readonly sliceNumber: number
+  readonly memberNumber: number
+  readonly memory: MemoryRow
 }
 
 export interface SegmentStateRow {
@@ -140,6 +156,7 @@ function rowMemory(value: unknown): MemoryRow {
     sourceRef: row.source_ref,
     eventTime: row.event_time,
     sourceSeq: row.source_seq,
+    sourceSeqEnd: numberOrNull(row.source_seq_end) ?? row.source_seq,
     turn: numberOrNull(row.turn),
     step: numberOrNull(row.step),
   }
@@ -230,6 +247,7 @@ export class ArchitectMemoryStore {
         turn INTEGER,
         step INTEGER,
         source_seq INTEGER NOT NULL,
+        source_seq_end INTEGER,
         source_ref TEXT NOT NULL,
         run_id TEXT NOT NULL,
         window_index INTEGER NOT NULL DEFAULT 0,
@@ -267,6 +285,7 @@ export class ArchitectMemoryStore {
         ON compaction_run(attempt_key, segment_index, stage, created_at);
     `)
     this.ensureColumn('memory_event', 'window_index', 'INTEGER NOT NULL DEFAULT 0')
+    this.ensureColumn('memory_event', 'source_seq_end', 'INTEGER')
     this.ensureColumn('snapshot', 'slice_number', 'INTEGER')
     const slices = this.db.prepare(`
       SELECT snapshot_id FROM snapshot
@@ -543,12 +562,13 @@ export class ArchitectMemoryStore {
           return entry
         })
         const latest = sourceEntries.reduce((current, candidate) => candidate.seq > current.seq ? candidate : current)
+        const first = sourceEntries.reduce((current, candidate) => candidate.seq < current.seq ? candidate : current)
         const eventKey = randomUUID()
         this.db.prepare(`
           INSERT INTO memory_event (
             event_key, session_id, statement, event_time, turn, step,
-            source_seq, source_ref, run_id, window_index, kind, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'summary', ?)
+            source_seq, source_seq_end, source_ref, run_id, window_index, kind, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'summary', ?)
         `).run(
           eventKey,
           this.sessionId,
@@ -556,6 +576,7 @@ export class ArchitectMemoryStore {
           latest.time,
           latest.turn,
           latest.step,
+          first.seq,
           latest.seq,
           fact.sources.join(','),
           runId,
@@ -567,7 +588,8 @@ export class ArchitectMemoryStore {
           statement: fact.statement,
           sourceRef: fact.sources.join(','),
           eventTime: latest.time,
-          sourceSeq: latest.seq,
+          sourceSeq: first.seq,
+          sourceSeqEnd: latest.seq,
           turn: latest.turn,
           step: latest.step,
           ref: '',
@@ -587,7 +609,7 @@ export class ArchitectMemoryStore {
 
   summaryEventsForRun(runId: string): RecordedFact[] {
     const rows = this.db.prepare(`
-      SELECT event_key, statement, source_ref, event_time, source_seq, turn, step
+      SELECT event_key, statement, source_ref, event_time, source_seq, source_seq_end, turn, step
       FROM memory_event
       WHERE run_id = ? AND kind = 'summary'
       ORDER BY created_at ASC
@@ -602,7 +624,7 @@ export class ArchitectMemoryStore {
   snapshotHistory(snapshotId: string): MemoryRow[] {
     return this.db.prepare(`
       SELECT e.event_key, e.statement, e.source_ref, e.event_time,
-             e.source_seq, e.turn, e.step
+             e.source_seq, e.source_seq_end, e.turn, e.step
       FROM memory_event e
       JOIN snapshot_member m ON m.event_key = e.event_key
       WHERE m.snapshot_id = ?
@@ -614,7 +636,7 @@ export class ArchitectMemoryStore {
     const firstWindow = Math.max(0, beforeWindow - windowSize)
     return this.db.prepare(`
       SELECT e.event_key, e.statement, e.source_ref, e.event_time,
-             e.source_seq, e.turn, e.step
+             e.source_seq, e.source_seq_end, e.turn, e.step
       FROM memory_event e
       JOIN snapshot_member m ON m.event_key = e.event_key
       WHERE m.snapshot_id = ?
@@ -670,10 +692,14 @@ export class ArchitectMemoryStore {
           return row
         })
         const sourceRefs = new Set(fact.sourceRef.split(',').filter(Boolean))
+        const sourceSeqs: number[] = [fact.sourceSeq, fact.sourceSeqEnd ?? fact.sourceSeq]
         for (const previous of prior) {
           for (const ref of previous.sourceRef.split(',').filter(Boolean)) sourceRefs.add(ref)
+          sourceSeqs.push(previous.sourceSeq, previous.sourceSeqEnd ?? previous.sourceSeq)
         }
         const sourceRef = [...sourceRefs].join(',')
+        const sourceSeq = Math.min(...sourceSeqs)
+        const sourceSeqEnd = Math.max(...sourceSeqs)
         let activeEventKey: string
         let activeRow: MemoryRow
         if (result.text === fact.statement && prior.length === 0) {
@@ -684,8 +710,8 @@ export class ArchitectMemoryStore {
           this.db.prepare(`
             INSERT INTO memory_event (
               event_key, session_id, statement, event_time, turn, step,
-              source_seq, source_ref, run_id, window_index, kind, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'merged', ?)
+              source_seq, source_seq_end, source_ref, run_id, window_index, kind, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'merged', ?)
           `).run(
             activeEventKey,
             this.sessionId,
@@ -693,7 +719,8 @@ export class ArchitectMemoryStore {
             fact.eventTime,
             fact.turn,
             fact.step,
-            fact.sourceSeq,
+            sourceSeq,
+            sourceSeqEnd,
             sourceRef,
             runId,
             windowIndex,
@@ -705,7 +732,8 @@ export class ArchitectMemoryStore {
             statement: result.text,
             sourceRef,
             eventTime: fact.eventTime,
-            sourceSeq: fact.sourceSeq,
+            sourceSeq,
+            sourceSeqEnd,
             turn: fact.turn,
             step: fact.step,
           }
@@ -738,40 +766,176 @@ export class ArchitectMemoryStore {
   }
 
   resolveMemoryRef(ref: string): ResolvedMemoryRef {
-    const match = /^S(\d+)M(\d+)$/u.exec(ref)
-    if (match === null) throw new Error(`invalid architect memory reference ${ref}`)
-    const sliceNumber = Number(match[1])
-    const memberNumber = Number(match[2])
-    const snapshot = this.snapshotById(String((this.db.prepare('SELECT snapshot_id FROM snapshot WHERE session_id = ? AND slice_number = ?').get(this.sessionId, sliceNumber) as { snapshot_id: string } | undefined)?.snapshot_id ?? ''))
-    if (snapshot === null) throw new Error(`architect memory slice ${sliceNumber} is unavailable`)
-    const memory = this.sliceMembers(sliceNumber).find(member => member.memberNumber === memberNumber)
-    if (memory === undefined) throw new Error(`architect memory reference ${ref} is unavailable`)
-    return { ref, sliceNumber, memberNumber, memory, snapshot }
+    this.assertMemoryReference(ref)
+    const entry = this.memoryReferenceIndex().byRef.get(ref)
+    if (entry === undefined) throw new Error(`architect memory reference ${ref} is unavailable`)
+    return { ...entry, snapshot: this.snapshotForSlice(entry.sliceNumber) }
+  }
+
+  resolveMemoryRefs(refs: readonly string[]): ResolvedMemoryRef[] {
+    for (const ref of refs) this.assertMemoryReference(ref)
+    const index = this.memoryReferenceIndex()
+    return refs.map(ref => {
+      const entry = index.byRef.get(ref)
+      if (entry === undefined) throw new Error(`architect memory reference ${ref} is unavailable`)
+      return { ...entry, snapshot: this.snapshotForSlice(entry.sliceNumber) }
+    })
+  }
+
+  private assertMemoryReference(ref: string): void {
+    if (!/^S\d+M\d+$/u.test(ref)) throw new Error(`invalid architect memory reference ${ref}`)
   }
 
   memorySlice(sliceNumber: number): SnapshotSlice {
-    const found = this.db.prepare('SELECT snapshot_id FROM snapshot WHERE session_id = ? AND slice_number = ?').get(this.sessionId, sliceNumber) as { snapshot_id: string } | undefined
-    const snapshot = found === undefined ? null : this.snapshotById(found.snapshot_id)
-    if (snapshot === null) throw new Error(`architect memory slice ${sliceNumber} is unavailable`)
-    const members = this.sliceMembers(sliceNumber)
+    const range = this.compactionSegmentForSlice(sliceNumber)
+    const snapshot = this.snapshotForSegment(range)
+    if (snapshot === null) throw new Error(`architect memory slice ${sliceNumber} has no snapshot`)
+    const members = (this.memoryReferenceIndex().bySlice.get(sliceNumber) ?? [])
+      .map(({ ref, memory }) => ({ ...memory, ref }))
     return { snapshot, sliceNumber, members, text: members.map(member => `- ${member.ref} ${member.statement}\n`).join('') }
   }
 
-  private sliceMembers(sliceNumber: number): Array<MemoryRow & { readonly memberNumber: number; readonly ref: string }> {
-    const values = this.db.prepare(`
-      SELECT e.event_key, e.statement, e.source_ref, e.event_time,
-             e.source_seq, e.turn, e.step
+  dynamicCompactionSegments(): CompactionSegmentRange[] {
+    const rows = this.db.prepare(`
+      SELECT attempt_key, segment_index, segment_start_seq, segment_end_seq
+      FROM compaction_run
+      WHERE session_id = ? AND stage = 'summary' AND status = 'completed' AND applied = 1
+      ORDER BY segment_start_seq ASC, segment_end_seq ASC, attempt_key ASC, segment_index ASC
+    `).all(this.sessionId) as Array<{
+      attempt_key: string
+      segment_index: number
+      segment_start_seq: number
+      segment_end_seq: number
+    }>
+    const ranges: CompactionSegmentRange[] = []
+    for (const row of rows) {
+      const range = {
+        sliceNumber: ranges.length + 1,
+        attemptKey: row.attempt_key,
+        segmentIndex: row.segment_index,
+        startSeq: row.segment_start_seq,
+        endSeq: row.segment_end_seq,
+      }
+      const overlaps = ranges.some(previous => previous.startSeq <= range.endSeq && range.startSeq <= previous.endSeq)
+      if (overlaps) continue
+      const hasMemory = this.db.prepare(`
+        SELECT 1 FROM memory_event
+        WHERE session_id = ? AND run_id IN (
+          SELECT run_id FROM compaction_run
+          WHERE session_id = ? AND attempt_key = ? AND segment_index = ?
+            AND stage = 'summary' AND status = 'completed' AND applied = 1
+        ) LIMIT 1
+      `).get(this.sessionId, this.sessionId, range.attemptKey, range.segmentIndex)
+      if (hasMemory === undefined) continue
+      ranges.push(range)
+    }
+    return ranges
+  }
+
+  compactionSegmentForSlice(sliceNumber: number, _memberNumber?: number): CompactionSegmentRange {
+    const range = this.dynamicCompactionSegments()[sliceNumber - 1]
+    if (range === undefined) throw new Error(`architect memory slice ${sliceNumber} is unavailable`)
+    return range
+  }
+
+  private snapshotForSlice(sliceNumber: number): SnapshotRow {
+    const range = this.compactionSegmentForSlice(sliceNumber)
+    const snapshot = this.snapshotForSegment(range)
+    if (snapshot === null) throw new Error(`architect memory slice ${sliceNumber} has no snapshot`)
+    return snapshot
+  }
+
+  private snapshotForSegment(range: CompactionSegmentRange): SnapshotRow | null {
+    return this.snapshotById(String((this.db.prepare(`
+      SELECT snapshot_id FROM snapshot
+      WHERE session_id = ? AND attempt_key = ? AND source_start_seq <= ? AND source_through_seq >= ?
+      ORDER BY created_at DESC LIMIT 1
+    `).get(this.sessionId, range.attemptKey, range.startSeq, range.endSeq) as { snapshot_id: string } | undefined)?.snapshot_id ?? ''))
+  }
+
+  memoryReferenceIndex(): {
+    readonly byRef: ReadonlyMap<string, MemoryReferenceEntry>
+    readonly byEvent: ReadonlyMap<string, MemoryReferenceEntry>
+    readonly bySlice: ReadonlyMap<number, readonly MemoryReferenceEntry[]>
+  } {
+    const segments = this.dynamicCompactionSegments()
+    const ownerByEvent = this.memoryEventOwnerSlices(segments)
+    const byRef = new Map<string, MemoryReferenceEntry>()
+    const byEvent = new Map<string, MemoryReferenceEntry>()
+    const bySlice = new Map<number, MemoryReferenceEntry[]>()
+    for (const range of segments) {
+      const entries = this.segmentMembers(range).map((memory, index) => ({
+        ref: `S${range.sliceNumber}M${index + 1}`,
+        sliceNumber: range.sliceNumber,
+        memberNumber: index + 1,
+        memory,
+      }))
+      bySlice.set(range.sliceNumber, entries)
+      for (const entry of entries) {
+        if (byRef.has(entry.ref)) throw new Error(`duplicate architect memory reference ${entry.ref}`)
+        byRef.set(entry.ref, entry)
+        const ownerSlice = ownerByEvent.get(entry.memory.eventKey)
+        if (ownerSlice === entry.sliceNumber || !byEvent.has(entry.memory.eventKey)) {
+          byEvent.set(entry.memory.eventKey, entry)
+        }
+      }
+    }
+    return { byRef, byEvent, bySlice }
+  }
+
+  private memoryEventOwnerSlices(segments: readonly CompactionSegmentRange[]): ReadonlyMap<string, number> {
+    const sliceBySegment = new Map(segments.map(range => [
+      `${range.attemptKey}\0${range.segmentIndex}`,
+      range.sliceNumber,
+    ]))
+    const rows = this.db.prepare(`
+      SELECT e.event_key, r.attempt_key, r.segment_index
       FROM memory_event e
-      JOIN snapshot_member m ON m.event_key = e.event_key
-      JOIN snapshot s ON s.snapshot_id = m.snapshot_id
-      WHERE s.session_id = ? AND s.slice_number = ?
+      JOIN compaction_run r ON r.run_id = e.run_id AND r.session_id = e.session_id
+      WHERE e.session_id = ?
+    `).all(this.sessionId) as Array<{
+      event_key: string
+      attempt_key: string
+      segment_index: number
+    }>
+    const owners = new Map<string, number>()
+    for (const row of rows) {
+      const sliceNumber = sliceBySegment.get(`${row.attempt_key}\0${row.segment_index}`)
+      if (sliceNumber !== undefined) owners.set(row.event_key, sliceNumber)
+    }
+    return owners
+  }
+
+  segmentMembers(range: CompactionSegmentRange): MemoryRow[] {
+    const values = this.db.prepare(`
+      WITH source AS (
+        SELECT e.event_key
+        FROM memory_event e
+        WHERE e.session_id = ?
+          AND e.source_seq >= ? AND COALESCE(e.source_seq_end, e.source_seq) <= ?
+          AND e.run_id IN (
+            SELECT run_id FROM compaction_run
+            WHERE session_id = ? AND attempt_key = ? AND segment_index = ?
+              AND stage = 'summary' AND status = 'completed' AND applied = 1
+          )
+      ),
+      current_links AS (
+        SELECT l.from_event_key, l.to_event_key,
+               ROW_NUMBER() OVER (PARTITION BY l.from_event_key ORDER BY l.id DESC) AS rank
+        FROM memory_link l
+        JOIN source s ON s.event_key = l.from_event_key
+        WHERE l.relation IN ('rewritten_to', 'merged_into', 'superseded_by')
+      )
+      SELECT e.event_key, e.statement, e.source_ref, e.event_time,
+             e.source_seq, e.source_seq_end, e.turn, e.step
+      FROM memory_event e
+      JOIN (
+        SELECT COALESCE((SELECT to_event_key FROM current_links WHERE from_event_key = s.event_key AND rank = 1 LIMIT 1), s.event_key) AS event_key
+        FROM source s
+      ) current ON current.event_key = e.event_key
       ORDER BY e.event_time ASC, e.source_seq ASC, e.event_key ASC
-    `).all(this.sessionId, sliceNumber)
-    return values.map((value, index) => {
-      const memory = rowMemory(value)
-      const memberNumber = index + 1
-      return { ...memory, memberNumber, ref: `S${sliceNumber}M${memberNumber}` }
-    })
+    `).all(this.sessionId, range.startSeq, range.endSeq, this.sessionId, range.attemptKey, range.segmentIndex)
+    return values.map(rowMemory)
   }
 
   renderSnapshot(snapshotId: string, maxTokens: number): {
@@ -782,50 +946,52 @@ export class ArchitectMemoryStore {
     if (!Number.isSafeInteger(maxTokens) || maxTokens <= 0) {
       throw new Error(`architect memory snapshot maxTokens must be a positive integer, got ${String(maxTokens)}`)
     }
-    const members = this.db.prepare(`
-      SELECT f.event_key FROM snapshot_member f
-      JOIN memory_event e ON e.event_key = f.event_key
-      WHERE f.snapshot_id = ?
-      ORDER BY e.event_time ASC, e.source_seq ASC, f.event_key ASC
-    `).all(snapshotId) as Array<{ event_key: string }>
-    const memberNumberByEvent = new Map(members.map((member, index) => [member.event_key, index + 1]))
     const snapshot = this.snapshotById(snapshotId)
     if (snapshot === null) throw new Error(`architect memory snapshot ${snapshotId} is unavailable`)
-    const rows = this.db.prepare(`
-      SELECT e.event_key, e.statement, e.source_ref, e.event_time,
-             e.source_seq, e.turn, e.step
-      FROM memory_event e
-      JOIN snapshot_member m ON m.event_key = e.event_key
+    const visibleRows = this.db.prepare(`
+      SELECT m.event_key AS event_key, e.statement AS statement, e.source_ref AS source_ref,
+             e.event_time AS event_time, e.source_seq AS source_seq,
+             e.source_seq_end AS source_seq_end, e.turn AS turn, e.step AS step
+      FROM snapshot_member m
+      JOIN memory_event e ON e.event_key = m.event_key
       WHERE m.snapshot_id = ?
-      ORDER BY e.event_time DESC, e.source_seq DESC
-    `).all(snapshotId).map((value: unknown) => {
-      const row = rowMemory(value)
-      return { ...row, slice_number: snapshot.sliceNumber, member_number: memberNumberByEvent.get(row.eventKey) ?? 0 }
-    })
-    const lines = rows.map(row => {
-      if (!Number.isInteger(row.slice_number) || !Number.isInteger(row.member_number) || row.member_number <= 0) throw new Error(`architect memory snapshot ${snapshotId}: missing memory reference`)
-      const line = `- S${row.slice_number}M${row.member_number} ${row.statement}\n`
-      return { ...row, line, lineTokens: tokensOf(line) }
-    })
-    const totalTokens = lines.reduce((total, row) => total + row.lineTokens, 0)
+    `).all(snapshotId).map(rowMemory)
+    const visible = new Map(visibleRows.map(row => [row.eventKey, row]))
+    const members = this.memoryReferenceIndex().byEvent
+    const referenced: Array<MemoryRow & { readonly ref: string; readonly line: string; readonly lineTokens: number }> = []
+    for (const [eventKey, actual] of visible) {
+      let member = members.get(eventKey)
+      let current = eventKey
+      for (let depth = 0; member === undefined && depth < 8; depth += 1) {
+        const link = this.db.prepare(`
+          SELECT from_event_key FROM memory_link
+          WHERE to_event_key = ? AND relation IN ('rewritten_to', 'merged_into', 'superseded_by')
+          LIMIT 1
+        `).get(current) as { from_event_key: string } | undefined
+        if (link === undefined) break
+        current = link.from_event_key
+        member = members.get(current)
+      }
+      if (member === undefined) throw new Error(`architect memory snapshot ${snapshotId}: memory ${eventKey} is not in a completed compaction segment`)
+      const line = `- ${member.ref} ${actual.statement}\n`
+      referenced.push({ ...actual, ...member.memory, statement: actual.statement, ref: member.ref, line, lineTokens: tokensOf(line) })
+    }
+    referenced.sort((left, right) => left.eventTime - right.eventTime || left.sourceSeq - right.sourceSeq || left.ref.localeCompare(right.ref))
+    const totalTokens = referenced.reduce((total, row) => total + row.lineTokens, 0)
     const threshold = Math.floor(maxTokens / 2)
-    const keepBudget = totalTokens >= threshold
-      ? Math.floor(maxTokens / 4)
-      : Number.POSITIVE_INFINITY
+    const keepBudget = totalTokens >= threshold ? Math.floor(maxTokens / 4) : Number.POSITIVE_INFINITY
     const kept: Array<MemoryRow & { readonly line: string; readonly lineTokens: number }> = []
     let tokenCount = 0
-    for (const row of lines) {
+    for (let index = referenced.length - 1; index >= 0; index -= 1) {
+      const row = referenced[index]!
       if (kept.length > 0 && tokenCount + row.lineTokens > keepBudget) break
       kept.push(row)
       tokenCount += row.lineTokens
     }
-    kept.sort((left, right) => left.eventTime - right.eventTime || left.sourceSeq - right.sourceSeq)
+    kept.reverse()
     const text = kept.map(row => row.line).join('')
-    this.db.prepare(`
-      UPDATE snapshot
-      SET rendered_text = ?, token_count = ?, fact_count = ?, updated_at = ?
-      WHERE snapshot_id = ?
-    `).run(text, tokenCount, kept.length, now(), snapshotId)
+    this.db.prepare(`UPDATE snapshot SET rendered_text = ?, token_count = ?, fact_count = ?, updated_at = ? WHERE snapshot_id = ?`)
+      .run(text, tokenCount, kept.length, now(), snapshotId)
     return { text, tokenCount, factCount: kept.length }
   }
 

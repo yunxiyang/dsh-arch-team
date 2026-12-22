@@ -16,10 +16,11 @@ function event(label: string, seq: number, raw: Record<string, unknown>): Sessio
   return { seq: SessionSeq(seq), time: seq + 1, type: label, data: raw, surfaceOp: 'append' } as SessionEvent
 }
 function addFact(store: ArchitectMemoryStore, snapshot: SnapshotRow, attemptKey: string, index: number, statement: string): void {
-  const segment = { index, entries: [], startSeq: SessionSeq(index + 1), endSeq: SessionSeq(index + 1), startTurn: index + 1, endTurn: index + 1, startStep: 1, endStep: 1, tokens: 10 }
+  const segment = { index, entries: [], startSeq: SessionSeq(attemptKey === 'attempt-1' ? 1 : attemptKey === 'attempt-2' ? 3 : index + 1), endSeq: SessionSeq(attemptKey === 'attempt-1' ? 2 : attemptKey === 'attempt-2' ? 4 : index + 1), startTurn: index + 1, endTurn: index + 1, startStep: 1, endStep: 1, tokens: 10 }
   const run = store.beginRun({ attemptKey, segment, stage: 'summary' })
+  const sourceSeq = attemptKey === 'attempt-2' ? 3 : index + 1
   const facts = store.recordSummaryEvents(snapshot, run, [{ statement, sources: ['E0001'] }], new Map([['E0001', {
-    seq: SessionSeq(index + 1), time: index + 1, turn: index + 1, step: 1, role: 'user', sourceKind: 'user', text: statement, tokens: 10,
+    seq: SessionSeq(sourceSeq), time: sourceSeq + 1, turn: index + 1, step: 1, role: 'user', sourceKind: 'user', text: statement, tokens: 10,
   }]]))
   store.completeRun(run, { rawOutput: '{"facts":[]}' })
   const merge = store.beginRun({ attemptKey, segment, stage: 'merge' })
@@ -40,9 +41,9 @@ const promptOf = (options: { messages: unknown[] }) => (options.messages[0] as {
 describe('architect memory recall', () => {
   it('validates complete ref coverage and allows all-irrelevant extraction', () => {
     const input = ['S1M1', 'S1M2', 'S1M3'] as const
-    expect(parseMemoryExtraction(JSON.stringify({ segments: [{ text: '连续原文', refs: ['S1M1', 'S1M2'] }], irrelevantRefs: ['S1M3'] }), 1, input)).toMatchObject({ segments: [{ refs: ['S1M1', 'S1M2'] }], irrelevantRefs: ['S1M3'] })
+    expect(parseMemoryExtraction(JSON.stringify({ segments: [{ fromSeq: 1, throughSeq: 2, refs: ['S1M1', 'S1M2'] }], irrelevantRefs: ['S1M3'] }), 1, input)).toMatchObject({ segments: [{ refs: ['S1M1', 'S1M2'] }], irrelevantRefs: ['S1M3'] })
     expect(parseMemoryExtraction(JSON.stringify({ segments: [], irrelevantRefs: input }), 1, input)).toMatchObject({ segments: [], irrelevantRefs: input })
-    expect(() => parseMemoryExtraction(JSON.stringify({ segments: [{ text: '原文', refs: ['S1M1'] }], irrelevantRefs: [] }), 1, input)).toThrow('memory extraction did not handle refs')
+    expect(() => parseMemoryExtraction(JSON.stringify({ segments: [{ fromSeq: 1, throughSeq: 2, refs: ['S1M1'] }], irrelevantRefs: [] }), 1, input)).toThrow('memory extraction did not handle refs')
   })
 
   it('resolves merged memories to their original slice without renumbering a later snapshot', () => {
@@ -77,8 +78,8 @@ describe('architect memory recall', () => {
     })
     addFact(store, snapshot, 'attempt-dynamic', 0, '动态编号的记忆')
 
-    const slice = store.memorySlice(snapshot.sliceNumber)
-    expect(slice.members.map(member => member.ref)).toEqual([`S${snapshot.sliceNumber}M1`])
+    const slice = store.memorySlice(1)
+    expect(slice.members.map(member => member.ref)).toEqual(['S1M1'])
     expect(store.resolveMemoryRef(slice.members[0]!.ref).memory.statement).toBe('动态编号的记忆')
     store.close()
   })
@@ -101,17 +102,55 @@ describe('architect memory recall', () => {
       stream: options => {
         const prompt = promptOf(options as never)
         calls.push(prompt)
-        return chunks(JSON.stringify({ segments: [{ text: 'x'.repeat(MEMORY_RECALL_MAX_TOKENS * 2), refs: [calls.length === 1 ? secondRef : firstRef] }], irrelevantRefs: [] }))
+        const ref = calls.length === 1 ? firstRef : secondRef
+        const range = calls.length === 1 ? { fromSeq: 1, throughSeq: 2 } : { fromSeq: 3, throughSeq: 4 }
+        return chunks(JSON.stringify({ segments: [{ ...range, refs: [ref] }], irrelevantRefs: [] }))
       },
     }
-    const events = [event('user/message', 0, createUserMessage({ content: [{ type: 'text', text: '原始问题' }], source: { kind: 'user' } }) as never)]
+    const events = Array.from({ length: 4 }, (_, seq) => event('user/message', seq + 1, createUserMessage({ content: [{ type: 'text', text: `原始问题 ${seq + 1} ${'x'.repeat(MEMORY_RECALL_MAX_TOKENS)}` }], source: { kind: 'user' } }) as never))
     const ctx = { sessionQuery: { observeSession: observe(events) } } as never
     const recall = new MemoryRecall(ctx, () => database)
     const result = await recall.recall({ sessionId: 'session-recall', agent: { session: { id: 'session-recall' } } as never }, { question: '查详情', refs: [firstRef, secondRef] }, llm, new AbortController().signal)
     expect(calls).toHaveLength(1)
-    expect(calls[0]).toContain('帮架构师回忆')
-    expect(calls[0]).toContain('当前片：S2')
-    expect(result).toMatchObject({ truncated: true, stopReason: 'limit', omittedAfter: { sliceNumber: 2 } })
+    expect(calls[0]).toContain('从一段历史会话中选出与问题相关的原始记录')
+    expect(calls[0]).toContain('当前片：S1')
+    expect(result).toMatchObject({ truncated: true, stopReason: 'limit', omittedAfter: { sliceNumber: 1 } })
+    expect(result.irrelevantRefs).toEqual([])
+    expect(result.unprocessedRefs).toEqual([secondRef])
+  })
+
+  it('builds one source segment for refs sharing the same S and uses its full pass range', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'arch-team-recall-s-group-'))
+    roots.push(root)
+    const database = join(root, 'memory.sqlite')
+    const store = new ArchitectMemoryStore('session-recall', database)
+    const snapshot = store.openAttempt({ attemptKey: 'attempt-s', sourceStartSeq: 1, sourceThroughSeq: 4, surfaceStartSeq: 1, surfaceEndSeq: 4 })
+    addFact(store, snapshot, 'attempt-s', 0, '同一分片第一条')
+    addFact(store, snapshot, 'attempt-s', 0, '同一分片第二条')
+    const refs = store.memorySlice(1).members.map(member => member.ref)
+    store.close()
+    const calls: string[] = []
+    const llm: MemoryRecallLlm = {
+      provider: 'commander-provider', model: 'commander-model',
+      stream: options => {
+        const prompt = promptOf(options as never)
+        calls.push(prompt)
+        return chunks(JSON.stringify({ segments: [{ fromSeq: 1, throughSeq: 2, refs }], irrelevantRefs: [] }))
+      },
+    }
+    const events = [
+      event('user/message', 1, createUserMessage({ content: [{ type: 'text', text: '用户原文' }], source: { kind: 'user' } }) as never),
+    ]
+    const ctx = { sessionQuery: { observeSession: observe(events) } } as never
+    const recall = new MemoryRecall(ctx, () => database)
+    const result = await recall.recall({ sessionId: 'session-recall', agent: { session: { id: 'session-recall' } } as never }, { question: '查同一片', refs }, llm, new AbortController().signal)
+
+    expect(calls).toHaveLength(1)
+    expect(calls[0]).toContain('当前片：S1')
+    expect(calls[0]).toContain('本次线索编号：S1M1、S1M2')
+    expect(calls[0]).toContain('用户原文')
+        expect(result.text).toContain('[原文]')
+    expect(result.text).toContain('用户原文')
   })
 
   it('registers recall only with the architect tool definition and uses live or persisted commander model', async () => {
@@ -142,7 +181,7 @@ describe('architect memory recall', () => {
     const tool = createMemoryRecallTool(ctx, architect, team, () => database)
     const exec = { agent: architect, signal: new AbortController().signal } as never
     const result = await tool.execute({ question: '回忆', refs: [ref] }, exec)
-    expect(result).toMatchObject({ text: '[不太相关记忆]\n- S1M1', irrelevantRefs: ['S1M1'], truncated: false, stopReason: 'complete' })
+    expect(result).toMatchObject({ text: '', irrelevantRefs: ['S1M1'], unprocessedRefs: [], truncated: false, stopReason: 'complete' })
     expect(requests[0]).toMatchObject({ provider: 'commander-provider', model: 'commander-model' })
     castorLive = false
     await tool.execute({ question: '回忆', refs: [ref] }, exec)
