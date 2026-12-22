@@ -32,6 +32,7 @@ function fixture(input: {
   readonly pressureTokens?: number
   readonly replayTokens?: number
   readonly compactableTokens?: number | null
+  readonly silentMode?: boolean
 }) {
   const message = createUserMessage({
     content: [{ type: 'text', text: '继续' }],
@@ -123,7 +124,7 @@ function fixture(input: {
     },
     get: (name: string) => name === 'commands' ? { execute } : undefined,
   } as unknown as Context
-  const guard = new CacheGuard(ctx, () => input.replayTokens ?? 38_500)
+  const guard = new CacheGuard(ctx, () => input.replayTokens ?? 38_500, () => input.silentMode ?? false)
   const decision: PreStepDecision = { kind: 'enter', messages: [message] }
 
   return {
@@ -279,6 +280,33 @@ describe('architect cache guard', () => {
       decision: f.decision,
       signal: new AbortController().signal,
     })).resolves.toEqual({ kind: 'reject' })
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledWith(
+      f.agent,
+      '/compact',
+      [],
+      expect.any(AbortSignal),
+    ))
+    await vi.waitFor(() => expect(f.send).toHaveBeenCalledWith(f.message, 'next-turn', true))
+  })
+
+  it('silently compacts prefix changes without asking when silent mode is enabled', async () => {
+    const f = fixture({
+      choose: undefined,
+      silentMode: true,
+      baselineTools: [tool('reply_user')],
+      currentTools: [tool('delegate')],
+    })
+
+    await expect(f.guard.guard({
+      agent: f.agent,
+      role: 'architect',
+      step: 1,
+      messages: [f.message],
+      selection,
+      decision: f.decision,
+      signal: new AbortController().signal,
+    })).resolves.toEqual({ kind: 'reject' })
+    expect(f.ask).not.toHaveBeenCalled()
     await vi.waitFor(() => expect(f.execute).toHaveBeenCalledWith(
       f.agent,
       '/compact',

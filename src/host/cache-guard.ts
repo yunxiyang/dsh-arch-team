@@ -153,6 +153,7 @@ export class CacheGuard {
   constructor(
     private readonly ctx: Context,
     private readonly replayTokens: (session: Agent['session']) => number,
+    private readonly silentMode: (sessionId: string) => boolean,
   ) {}
 
   async guard(input: GuardInput): Promise<PreStepDecision> {
@@ -174,6 +175,11 @@ export class CacheGuard {
     if (preview === null || preview.shadowedTokenCount <= 0) {
       this.baselines.set(input.agent, current)
       return input.decision
+    }
+    if (this.silentMode(input.agent.id)) {
+      this.baselines.set(input.agent, current)
+      this.deferCompaction(input.agent, input.messages)
+      return { kind: 'reject' }
     }
     const reasons = changeReasons(previous, current)
     const contextTokens = this.actualContextTokens(input.agent)

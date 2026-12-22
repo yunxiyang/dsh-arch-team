@@ -11,6 +11,7 @@ import { replayContextProjectionDefinition } from './host/replay-context.ts'
 import { watchSubagentCompact } from './host/subagent-compact.ts'
 import { watchCommanderModel } from './host/commander-model.ts'
 import { watchRolePrompt } from './host/role-prompt.ts'
+import { SilentModeStore, watchSilentMode } from './host/silent-mode.ts'
 import { LedgerService } from './state/ledger.ts'
 import { StateStore } from './state/store.ts'
 import { TeamService, readyMessage } from './team.ts'
@@ -48,6 +49,8 @@ export async function apply(ctx: Context): Promise<void> {
   watchSubagentCompact(ctx, store)
   if (!nativeModelSelection) watchCommanderModel(ctx, store)
   watchRolePrompt(ctx, store)
+  const silentModes = new SilentModeStore()
+  watchSilentMode(ctx, silentModes)
   const interactionsRef: { current?: Interactions } = {}
   const supervisor = new Supervisor(
     ctx,
@@ -60,7 +63,7 @@ export async function apply(ctx: Context): Promise<void> {
   )
   const interactions = new Interactions(ctx, store, team, ledger, rootId => supervisor.stopTeam(rootId))
   interactionsRef.current = interactions
-  const cacheGuard = new CacheGuard(ctx, replayTokens)
+  const cacheGuard = new CacheGuard(ctx, replayTokens, sessionId => silentModes.isEnabled(sessionId))
   watchLedgerState(
     ctx,
     store,

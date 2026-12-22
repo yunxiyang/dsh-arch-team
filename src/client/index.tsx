@@ -21,6 +21,7 @@ import {
 } from './cache-guard.tsx'
 import { installRolePromptView, type RolePromptClientContext } from './role-prompt.tsx'
 import { TeamRecoveryAction } from './team-recovery.tsx'
+import { SilentModeToggle } from './silent-mode.tsx'
 
 export { AgentNetworkCard } from './agent-network/card.tsx'
 export type { AgentNetworkCardProps, AgentNetworkPanelProps } from './agent-network/card.tsx'
@@ -366,6 +367,17 @@ function ArchTeamRecovery({
   return <TeamRecoveryAction sessionId={sessionId} enabled={isArchTeamPreset(preset)} />
 }
 
+function ArchTeamSilentMode({
+  sessionId,
+  useProjection,
+}: {
+  sessionId: string
+  useProjection: SessionProjectionReader
+}): ReactNode {
+  const preset = useProjection('agentPreset')
+  return <SilentModeToggle sessionId={sessionId} enabled={preset === 'arch-team-architect'} />
+}
+
 function installStyles(): () => void {
   if (typeof document === 'undefined') return () => undefined
   const existing = document.querySelector<HTMLStyleElement>(`style[data-plugin-css="${AGENT_NETWORK_STYLE_ID}"]`)
@@ -421,6 +433,12 @@ export function apply(raw: Context): void {
     { name: 'conversation.input.right', id: 'arch-team-actual-context', order: -10 },
     (props: InputRightProps) => <ActualContextMeter useProjection={props.useProjection} />,
   )), 'arch-team-agent-network: actual context')
+  ctx.effect(() => ctx.slots.inject('conversation.input.right', () => ctx.slots.register(
+    { name: 'conversation.input.right', id: 'arch-team-silent-mode', order: -20 },
+    (props: InputRightProps) => (
+      <ArchTeamSilentMode sessionId={props.sessionId} useProjection={props.useProjection} />
+    ),
+  )), 'arch-team-agent-network: silent mode')
   ctx.effect(() => ctx.slots.inject('conversation.input.right', () => ctx.slots.register(
     { name: 'conversation.input.right', id: 'arch-team-recovery', order: 15 },
     (props: InputRightProps) => (
