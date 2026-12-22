@@ -51,7 +51,7 @@ dsh-arch-team 是一个运行在 DeepSeek Harness 上的固定团队插件。
 
 新的 work 只要求当前没有开放的 work；`activeTask=true` 表示团队会话仍活动，不阻止开始下一项 work。指挥官向成员分派前，目标成员必须没有开放 task，也没有等待中的 question。
 
-工程师/指挥官和六类被检查点角色（commander 与五个专业成员）另有 24K 上下文检查点（状态按 session 持久化到 storage）：上下文锚点跨 turn 持续累计、每 step 观察，增长达到 24,000 tokens 后工具 guard 阻止除其阶段通知工具（`notify_architect` 或 `notify_commander`）外的工具并记录被挡调用；通知成功后重置锚点并把被挡调用原样返回恢复执行。每次成功 compaction 后会注入一对假的阶段通知调用与结果，内容为“压缩成功”；失败压缩不注入新边界。
+工程师/指挥官和六类被检查点角色（commander 与五个专业成员）另有上下文检查点（指挥官 12K、其他角色 24K，状态按 session 持久化到 storage）：上下文锚点跨 turn 持续累计、每 step 观察，增长达到对应阈值后工具 guard 阻止除其阶段通知工具（`notify_architect` 或 `notify_commander`）外的工具并记录被挡调用；通知成功后重置锚点并把被挡调用原样返回恢复执行。每次成功 compaction 后会注入一对假的阶段通知调用与结果，内容为“压缩成功”；失败压缩不注入新边界。
 
 `delegate` 的交付类型与成员固定对应：document 给探索者，research 给检索员，code 给执行者，review 给审查官，operations 给操作员。混合交付拆成多次分派。成员收到与职责不符的任务时，用 `report_commander_failure` 退回并说明正确承接角色；指挥官据此重新路由。
 

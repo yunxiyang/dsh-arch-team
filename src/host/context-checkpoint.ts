@@ -9,6 +9,7 @@ import { roleForPreset } from '../roles.ts'
 import { replayContextTokensThrough } from './replay-context.ts'
 
 export const CONTEXT_GROWTH_LIMIT = 24_000
+export const COMMANDER_CONTEXT_GROWTH_LIMIT = 12_000
 
 export interface InterruptedToolCall {
   readonly name: string
@@ -105,16 +106,23 @@ export class ContextCheckpoint {
     return this.ctx.tokenMeter.measure(agent.session).totalTokens + this.replayTokens(agent.session)
   }
 
+  private growthLimitFor(agent: Agent): number {
+    return roleForPreset(this.ctx.agentPresets.composedPreset(agent.ctx)) === 'commander'
+      ? COMMANDER_CONTEXT_GROWTH_LIMIT
+      : CONTEXT_GROWTH_LIMIT
+  }
+
   observe(agent: Agent, turn: number, step: number): void {
     const stateKey = agent.session.id
     const previous = this.stateOf(stateKey)
+    const growthLimit = this.growthLimitFor(agent)
     if (previous === undefined) {
       const anchorTokens = this.initialAnchor(agent)
       const totalTokens = this.actualContextTokens(agent)
       this.save(stateKey, {
         schemaVersion: 1,
         anchorTokens,
-        pending: totalTokens - anchorTokens >= CONTEXT_GROWTH_LIMIT,
+        pending: totalTokens - anchorTokens >= growthLimit,
         reanchor: false,
         interrupted: [],
       })
@@ -127,7 +135,7 @@ export class ContextCheckpoint {
       return
     }
     if (previous.pending) return
-    if (totalTokens - previous.anchorTokens < CONTEXT_GROWTH_LIMIT) return
+    if (totalTokens - previous.anchorTokens < growthLimit) return
     this.save(stateKey, { ...previous, pending: true })
   }
 

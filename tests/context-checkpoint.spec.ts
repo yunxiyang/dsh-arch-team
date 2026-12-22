@@ -3,7 +3,11 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createAssistantMessage } from '@deepseek-ai/dsh-llm'
 import { SessionSeq } from '@deepseek-ai/dsh-session'
 import type { CheckpointState } from '../src/state/schema.ts'
-import { CONTEXT_GROWTH_LIMIT, ContextCheckpoint } from '../src/host/context-checkpoint.ts'
+import {
+  COMMANDER_CONTEXT_GROWTH_LIMIT,
+  CONTEXT_GROWTH_LIMIT,
+  ContextCheckpoint,
+} from '../src/host/context-checkpoint.ts'
 
 function boundaryEvents(anchorTokens: number) {
   return [
@@ -103,6 +107,26 @@ describe('member context checkpoint', () => {
     expect(f.checkpoint.pendingOf(f.agent)).toBe(true)
   })
 
+  it('uses 12K for commander while other members keep 24K', () => {
+    const commander = fixture('arch-team-commander', 10_000)
+    commander.checkpoint.observe(commander.agent, 1, 1)
+    commander.setTokens(10_000 + COMMANDER_CONTEXT_GROWTH_LIMIT - 1)
+    commander.checkpoint.observe(commander.agent, 1, 2)
+    expect(commander.checkpoint.pendingOf(commander.agent)).toBe(false)
+    commander.setTokens(10_000 + COMMANDER_CONTEXT_GROWTH_LIMIT)
+    commander.checkpoint.observe(commander.agent, 1, 3)
+    expect(commander.checkpoint.pendingOf(commander.agent)).toBe(true)
+
+    const executor = fixture('arch-team-executor', 10_000)
+    executor.checkpoint.observe(executor.agent, 1, 1)
+    executor.setTokens(10_000 + COMMANDER_CONTEXT_GROWTH_LIMIT)
+    executor.checkpoint.observe(executor.agent, 1, 2)
+    expect(executor.checkpoint.pendingOf(executor.agent)).toBe(false)
+    executor.setTokens(10_000 + CONTEXT_GROWTH_LIMIT)
+    executor.checkpoint.observe(executor.agent, 1, 3)
+    expect(executor.checkpoint.pendingOf(executor.agent)).toBe(true)
+  })
+
   it('reanchors after notify_commander and can trigger again after another 24K', () => {
     const f = fixture('arch-team-executor', 5_000)
     f.checkpoint.observe(f.agent, 1, 1)
@@ -153,7 +177,7 @@ describe('member context checkpoint', () => {
     const session = { id: 'executor-1', snapshotEvents: () => events }
     const agent = { id: 'executor-1', session, ctx: {} } as unknown as Agent
     const persisted = new Map<string, CheckpointState>()
-    let total = 200_981
+    let total = 187_851 + COMMANDER_CONTEXT_GROWTH_LIMIT - 1
     const checkpoint = new ContextCheckpoint({
       tokenMeter: { measure: () => ({ totalTokens: total }) },
       tools: { guard: () => () => undefined },
@@ -167,7 +191,7 @@ describe('member context checkpoint', () => {
       expect(persisted.get('executor-1')?.anchorTokens).toBe(187_851)
     })
     expect(checkpoint.pendingOf(agent)).toBe(false)
-    total = 211_851
+    total = 187_851 + COMMANDER_CONTEXT_GROWTH_LIMIT
     checkpoint.observe(agent, 2, 1)
     expect(checkpoint.pendingOf(agent)).toBe(true)
   })
@@ -324,7 +348,7 @@ describe('member context checkpoint', () => {
   it('guards the commander with notify_architect and leaves the architect unguarded', () => {
     const commander = fixture('arch-team-commander', 1_000)
     commander.checkpoint.observe(commander.agent, 1, 1)
-    commander.setTokens(1_000 + CONTEXT_GROWTH_LIMIT)
+    commander.setTokens(1_000 + COMMANDER_CONTEXT_GROWTH_LIMIT)
     commander.checkpoint.observe(commander.agent, 1, 2)
     const guard = (() => {
       commander.checkpoint.installGuard()
