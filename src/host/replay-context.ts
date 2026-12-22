@@ -51,6 +51,35 @@ function replayTokensOf(event: SessionEvent): number {
   return message === null ? 0 : estimateReplayStateTokens(message)
 }
 
+/** Replay tokens visible on the surface through one historical event index. */
+export function replayContextTokensThrough(
+  events: readonly SessionEvent[],
+  throughIndex: number,
+): number {
+  const surface: Array<{ seq: number; tokens: number }> = []
+  for (let index = 0; index <= throughIndex; index += 1) {
+    const event = events[index]
+    if (event === undefined || !isSurfaceEvent(event)) continue
+    const tokens = replayTokensOf(event)
+    const op = event.surfaceOp
+    if (op === 'append') {
+      surface.push({ seq: Number(event.seq), tokens })
+      continue
+    }
+    const start = Number(op.startSeq)
+    const end = Number(op.endSeq)
+    const startIndex = surface.findIndex(entry => entry.seq === start)
+    const endIndex = surface.findIndex(entry => entry.seq === end)
+    if (startIndex === -1 || endIndex === -1 || startIndex > endIndex) {
+      throw new Error(
+        `architect replay context: invalid replacement ${start}-${end} at seq ${event.seq}`,
+      )
+    }
+    surface.splice(startIndex, endIndex - startIndex + 1, { seq: Number(event.seq), tokens })
+  }
+  return surface.reduce((total, entry) => total + entry.tokens, 0)
+}
+
 export const replayContextProjectionDefinition: ReplayContextProjectionDefinition = {
   key: 'archTeamReplayContext',
   stateVersion: 1,

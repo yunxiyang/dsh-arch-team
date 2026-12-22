@@ -6,6 +6,7 @@ import type { CheckpointState } from '../state/schema.ts'
 import type {} from '@deepseek-ai/dsh-token-meter'
 import type { ToolExecution } from '@deepseek-ai/dsh-tools'
 import { roleForPreset } from '../roles.ts'
+import { replayContextTokensThrough } from './replay-context.ts'
 
 export const CONTEXT_GROWTH_LIMIT = 24_000
 
@@ -31,6 +32,7 @@ export class ContextCheckpoint {
   constructor(
     private readonly ctx: Pick<Context, 'agentPresets' | 'tokenMeter' | 'tools'>,
     private readonly store?: Pick<StateStore, 'readCheckpoint' | 'writeCheckpoint'>,
+    private readonly replayTokens: (session: Agent['session']) => number = () => 0,
   ) {}
 
   private stateOf(key: SessionId): CheckpointState | undefined {
@@ -63,12 +65,17 @@ export class ContextCheckpoint {
     for (const event of events) {
       if (event.type === 'tool/call') callNames.set(String(event.data.callId), event.data.name)
     }
-    const usageAfter = (index: number): number => {
+    const usageAfter = (index: number): { tokens: number; index: number } => {
       for (let next = index + 1; next < events.length; next += 1) {
         const candidate = events[next]
         if (candidate?.type !== 'assistant/message' || candidate.data.usage === undefined) continue
         const usage = candidate.data.usage
-        return usage.inputTokens + usage.outputTokens + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0)
+        return {
+          tokens: usage.inputTokens + usage.outputTokens
+            + (usage.cacheReadTokens ?? 0)
+            + (usage.cacheWriteTokens ?? 0),
+          index: next,
+        }
       }
       throw new Error(`Session ${agent.session.id}: checkpoint boundary has no subsequent assistant usage`)
     }
@@ -82,20 +89,28 @@ export class ContextCheckpoint {
           .join('')
         const callId = message.source.kind === 'tool' ? String(message.source.callId) : ''
         if (text === '压缩成功' || (text.startsWith('已通知。') && callNames.get(callId) === 'notify_architect')) {
-          return usageAfter(index)
+          const anchor = usageAfter(index)
+          return anchor.tokens + replayContextTokensThrough(events, anchor.index)
         }
       }
-      if (event?.type === 'compaction/end') return usageAfter(index)
+      if (event?.type === 'compaction/end') {
+        const anchor = usageAfter(index)
+        return anchor.tokens + replayContextTokensThrough(events, anchor.index)
+      }
     }
     throw new Error(`Session ${agent.session.id}: no notify_architect result or compaction boundary for checkpoint initialization`)
   }
 
+  private actualContextTokens(agent: Agent): number {
+    return this.ctx.tokenMeter.measure(agent.session).totalTokens + this.replayTokens(agent.session)
+  }
+
   observe(agent: Agent, turn: number, step: number): void {
-    const totalTokens = this.ctx.tokenMeter.measure(agent.session).totalTokens
     const stateKey = agent.session.id
     const previous = this.stateOf(stateKey)
     if (previous === undefined) {
       const anchorTokens = this.initialAnchor(agent)
+      const totalTokens = this.actualContextTokens(agent)
       this.save(stateKey, {
         schemaVersion: 1,
         anchorTokens,
@@ -106,6 +121,7 @@ export class ContextCheckpoint {
       return
     }
 
+    const totalTokens = this.actualContextTokens(agent)
     if (previous.reanchor) {
       this.save(stateKey, { ...previous, anchorTokens: totalTokens, reanchor: false })
       return
@@ -123,7 +139,7 @@ export class ContextCheckpoint {
     if (agent === undefined) return
     const state = this.stateOf(agent.session.id)
     if (state === undefined) return
-    this.save(agent.session.id, { ...state, anchorTokens: this.ctx.tokenMeter.measure(agent.session).totalTokens, reanchor: false })
+    this.save(agent.session.id, { ...state, anchorTokens: this.actualContextTokens(agent), reanchor: false })
   }
 
   consume(agent: Agent | undefined): void {
