@@ -54,7 +54,7 @@ function estimate(message: Message): number {
 }
 
 function memoryLineTokens(statement: string): number {
-  return Math.ceil((statement.length + 6) / 2) + 8
+  return Math.ceil((statement.length + 11) / 2) + 8
 }
 
 function addMemoryFact(
@@ -448,7 +448,7 @@ describe('architect memory store', () => {
       sourceThroughStep: 1,
     })
 
-    expect(rendered).toMatchObject({ factCount: 1, text: '- 架构师压缩已经进入接入阶段\n' })
+    expect(rendered).toMatchObject({ factCount: 1, text: '- S1M1 架构师压缩已经进入接入阶段\n' })
     expect(store.sessionState()).toMatchObject({
       sourceThroughSeq: 2,
       checkpointCompactionId: 'compaction-1',
@@ -487,7 +487,7 @@ describe('architect memory store', () => {
     expect(rendered).toMatchObject({
       tokenCount: totalTokens,
       factCount: 4,
-      text: statements.map(statement => `- ${statement}\n`).join(''),
+      text: statements.map((statement, index) => `- S1M${index + 1} ${statement}\n`).join(''),
     })
     expect(store.snapshotHistory(snapshot.snapshotId)).toHaveLength(4)
     store.close()
@@ -519,7 +519,7 @@ describe('architect memory store', () => {
     expect(rendered).toMatchObject({
       tokenCount: memoryLineTokens(statements[2]!) + memoryLineTokens(statements[3]!),
       factCount: 2,
-      text: statements.slice(2).map(statement => `- ${statement}\n`).join(''),
+      text: statements.slice(2).map((statement, index) => `- S1M${index + 3} ${statement}\n`).join(''),
     })
     expect(store.snapshotHistory(snapshot.snapshotId)).toHaveLength(4)
     const db = new DatabaseSync(store.path)

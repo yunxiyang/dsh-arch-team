@@ -15,6 +15,8 @@ import { LedgerService } from './state/ledger.ts'
 import { StateStore } from './state/store.ts'
 import { TeamService, readyMessage } from './team.ts'
 import { installRole, roleForPreset, roleInstructionFor } from './roles.ts'
+import { createMemoryRecallTool } from './memory-recall.ts'
+import { defaultDatabasePath } from './compaction/store.ts'
 import { Interactions } from './interactions.ts'
 import { installTeamTools } from './tools.ts'
 import { Supervisor } from './supervisor.ts'
@@ -96,11 +98,16 @@ export async function apply(ctx: Context): Promise<void> {
     if (role) {
       const removeRole = installRole(agent, role, () => roleInstructionFor(store.rolePromptOverrides(), role))
       const removeTools = installTeamTools(agent, role, interactions, checkpoint)
+      const removeRecall = role === 'architect' ? agent.ctx.tools.register(createMemoryRecallTool(ctx, agent, () => {
+        const state = store.read(agent.session)
+        if (state?.role !== 'architect') throw new Error(`Session ${agent.id}: memory recall requires the architect role`)
+        return state.team
+      }, defaultDatabasePath)) : undefined
       const removeBoundary = role === 'commander' || role === 'explorer' || role === 'searcher'
         || role === 'executor' || role === 'reviewer' || role === 'operator'
         ? boundary.install(agent)
         : undefined
-      disposers.set(agent, () => { removeBoundary?.(); removeTools(); removeRole() })
+      disposers.set(agent, () => { removeRecall?.(); removeBoundary?.(); removeTools(); removeRole() })
     }
     return role
   }

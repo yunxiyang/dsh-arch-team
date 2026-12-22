@@ -38,9 +38,25 @@ export interface SnapshotRow {
   readonly sourceThroughSeq: number
   readonly surfaceStartSeq: number
   readonly surfaceEndSeq: number
+  readonly sliceNumber: number
   readonly renderedText: string | null
   readonly tokenCount: number | null
   readonly factCount: number | null
+}
+
+export interface ResolvedMemoryRef {
+  readonly ref: string
+  readonly sliceNumber: number
+  readonly memberNumber: number
+  readonly memory: MemoryRow
+  readonly snapshot: SnapshotRow
+}
+
+export interface SnapshotSlice {
+  readonly snapshot: SnapshotRow
+  readonly sliceNumber: number
+  readonly members: readonly (MemoryRow & { readonly ref: string })[]
+  readonly text: string
 }
 
 export interface SegmentStateRow {
@@ -87,7 +103,8 @@ function rowSnapshot(value: unknown): SnapshotRow | null {
   if (typeof row.snapshot_id !== 'string' || typeof row.session_id !== 'string'
     || typeof row.attempt_key !== 'string' || typeof row.status !== 'string'
     || typeof row.source_start_seq !== 'number' || typeof row.source_through_seq !== 'number'
-    || typeof row.surface_start_seq !== 'number' || typeof row.surface_end_seq !== 'number') {
+    || typeof row.surface_start_seq !== 'number' || typeof row.surface_end_seq !== 'number'
+    || typeof row.slice_number !== 'number') {
     throw new Error('architect memory snapshot row is malformed')
   }
   return {
@@ -100,6 +117,7 @@ function rowSnapshot(value: unknown): SnapshotRow | null {
     sourceThroughSeq: row.source_through_seq,
     surfaceStartSeq: row.surface_start_seq,
     surfaceEndSeq: row.surface_end_seq,
+    sliceNumber: row.slice_number,
     renderedText: stringOrNull(row.rendered_text),
     tokenCount: numberOrNull(row.token_count),
     factCount: numberOrNull(row.fact_count),
@@ -178,6 +196,7 @@ export class ArchitectMemoryStore {
       );
       CREATE TABLE IF NOT EXISTS snapshot (
         snapshot_id TEXT PRIMARY KEY,
+        slice_number INTEGER,
         session_id TEXT NOT NULL,
         attempt_key TEXT NOT NULL,
         status TEXT NOT NULL,
@@ -248,6 +267,24 @@ export class ArchitectMemoryStore {
         ON compaction_run(attempt_key, segment_index, stage, created_at);
     `)
     this.ensureColumn('memory_event', 'window_index', 'INTEGER NOT NULL DEFAULT 0')
+    this.ensureColumn('snapshot', 'slice_number', 'INTEGER')
+    const slices = this.db.prepare(`
+      SELECT snapshot_id FROM snapshot
+      WHERE session_id = ? AND (slice_number IS NULL OR slice_number <= 0)
+      ORDER BY created_at ASC, snapshot_id ASC
+    `).all(this.sessionId) as Array<{ snapshot_id: string }>
+    if (slices.length > 0) {
+      const last = this.db.prepare('SELECT COALESCE(MAX(slice_number), 0) AS n FROM snapshot WHERE session_id = ?')
+        .get(this.sessionId) as { n: number }
+      this.db.exec('BEGIN IMMEDIATE')
+      try {
+        for (const [index, slice] of slices.entries()) this.assignSliceNumbers(slice.snapshot_id, last.n + index + 1, 1)
+        this.db.exec('COMMIT')
+      } catch (error) {
+        this.db.exec('ROLLBACK')
+        throw error
+      }
+    }
     this.ensureColumn('compaction_run', 'window_index', 'INTEGER')
     this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
     this.db.prepare(`
@@ -261,7 +298,7 @@ export class ArchitectMemoryStore {
     this.db.close()
   }
 
-  private ensureColumn(table: 'memory_event' | 'compaction_run', name: string, definition: string): void {
+  private ensureColumn(table: 'memory_event' | 'compaction_run' | 'snapshot' | 'snapshot_member', name: string, definition: string): void {
     const columns = this.db.prepare(`PRAGMA table_info(${table})`).all()
     const present = columns.some(value => {
       if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
@@ -291,13 +328,14 @@ export class ArchitectMemoryStore {
     this.db.exec('BEGIN IMMEDIATE')
     try {
       const exact = rowSnapshot(this.db.prepare(`
-        SELECT snapshot_id, session_id, attempt_key, status, compaction_id,
+        SELECT snapshot_id, slice_number, session_id, attempt_key, status, compaction_id,
                source_start_seq, source_through_seq, surface_start_seq, surface_end_seq,
                rendered_text, token_count, fact_count
         FROM snapshot
         WHERE session_id = ? AND attempt_key = ?
       `).get(this.sessionId, input.attemptKey))
       if (exact !== null) {
+        if (exact.sliceNumber <= 0) this.assignSliceNumbers(exact.snapshotId, (this.db.prepare('SELECT COALESCE(MAX(slice_number), 0) AS n FROM snapshot WHERE session_id = ?').get(this.sessionId) as { n: number }).n + 1, 1)
         this.db.prepare(`
           UPDATE snapshot
           SET source_through_seq = MAX(source_through_seq, ?),
@@ -314,14 +352,16 @@ export class ArchitectMemoryStore {
       const state = this.sessionState()
       const snapshotId = randomUUID()
       const at = now()
+      const nextSlice = (this.db.prepare('SELECT COALESCE(MAX(slice_number), 0) AS n FROM snapshot WHERE session_id = ?').get(this.sessionId) as { n: number }).n + 1
       this.db.prepare(`
         INSERT INTO snapshot (
-          snapshot_id, session_id, attempt_key, status,
+          snapshot_id, slice_number, session_id, attempt_key, status,
           source_start_seq, source_through_seq, surface_start_seq, surface_end_seq,
           created_at, updated_at
-        ) VALUES (?, ?, ?, 'staged', ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, 'staged', ?, ?, ?, ?, ?, ?)
       `).run(
         snapshotId,
+        nextSlice,
         this.sessionId,
         input.attemptKey,
         input.sourceStartSeq,
@@ -349,7 +389,7 @@ export class ArchitectMemoryStore {
 
   private snapshotById(snapshotId: string): SnapshotRow | null {
     return rowSnapshot(this.db.prepare(`
-      SELECT snapshot_id, session_id, attempt_key, status, compaction_id,
+      SELECT snapshot_id, slice_number, session_id, attempt_key, status, compaction_id,
              source_start_seq, source_through_seq, surface_start_seq, surface_end_seq,
              rendered_text, token_count, fact_count
       FROM snapshot
@@ -502,8 +542,7 @@ export class ArchitectMemoryStore {
           if (entry === undefined) throw new Error(`fact source ${source} is unavailable`)
           return entry
         })
-        const latest = sourceEntries.reduce((current, candidate) =>
-          candidate.seq > current.seq ? candidate : current)
+        const latest = sourceEntries.reduce((current, candidate) => candidate.seq > current.seq ? candidate : current)
         const eventKey = randomUUID()
         this.db.prepare(`
           INSERT INTO memory_event (
@@ -693,6 +732,48 @@ export class ArchitectMemoryStore {
     }
   }
 
+  private assignSliceNumbers(snapshotId: string, start: number, count: number): number {
+    this.db.prepare('UPDATE snapshot SET slice_number = ? WHERE snapshot_id = ?').run(start + count - 1, snapshotId)
+    return start + count - 1
+  }
+
+  resolveMemoryRef(ref: string): ResolvedMemoryRef {
+    const match = /^S(\d+)M(\d+)$/u.exec(ref)
+    if (match === null) throw new Error(`invalid architect memory reference ${ref}`)
+    const sliceNumber = Number(match[1])
+    const memberNumber = Number(match[2])
+    const snapshot = this.snapshotById(String((this.db.prepare('SELECT snapshot_id FROM snapshot WHERE session_id = ? AND slice_number = ?').get(this.sessionId, sliceNumber) as { snapshot_id: string } | undefined)?.snapshot_id ?? ''))
+    if (snapshot === null) throw new Error(`architect memory slice ${sliceNumber} is unavailable`)
+    const memory = this.sliceMembers(sliceNumber).find(member => member.memberNumber === memberNumber)
+    if (memory === undefined) throw new Error(`architect memory reference ${ref} is unavailable`)
+    return { ref, sliceNumber, memberNumber, memory, snapshot }
+  }
+
+  memorySlice(sliceNumber: number): SnapshotSlice {
+    const found = this.db.prepare('SELECT snapshot_id FROM snapshot WHERE session_id = ? AND slice_number = ?').get(this.sessionId, sliceNumber) as { snapshot_id: string } | undefined
+    const snapshot = found === undefined ? null : this.snapshotById(found.snapshot_id)
+    if (snapshot === null) throw new Error(`architect memory slice ${sliceNumber} is unavailable`)
+    const members = this.sliceMembers(sliceNumber)
+    return { snapshot, sliceNumber, members, text: members.map(member => `- ${member.ref} ${member.statement}\n`).join('') }
+  }
+
+  private sliceMembers(sliceNumber: number): Array<MemoryRow & { readonly memberNumber: number; readonly ref: string }> {
+    const values = this.db.prepare(`
+      SELECT e.event_key, e.statement, e.source_ref, e.event_time,
+             e.source_seq, e.turn, e.step
+      FROM memory_event e
+      JOIN snapshot_member m ON m.event_key = e.event_key
+      JOIN snapshot s ON s.snapshot_id = m.snapshot_id
+      WHERE s.session_id = ? AND s.slice_number = ?
+      ORDER BY e.event_time ASC, e.source_seq ASC, e.event_key ASC
+    `).all(this.sessionId, sliceNumber)
+    return values.map((value, index) => {
+      const memory = rowMemory(value)
+      const memberNumber = index + 1
+      return { ...memory, memberNumber, ref: `S${sliceNumber}M${memberNumber}` }
+    })
+  }
+
   renderSnapshot(snapshotId: string, maxTokens: number): {
     readonly text: string
     readonly tokenCount: number
@@ -701,6 +782,15 @@ export class ArchitectMemoryStore {
     if (!Number.isSafeInteger(maxTokens) || maxTokens <= 0) {
       throw new Error(`architect memory snapshot maxTokens must be a positive integer, got ${String(maxTokens)}`)
     }
+    const members = this.db.prepare(`
+      SELECT f.event_key FROM snapshot_member f
+      JOIN memory_event e ON e.event_key = f.event_key
+      WHERE f.snapshot_id = ?
+      ORDER BY e.event_time ASC, e.source_seq ASC, f.event_key ASC
+    `).all(snapshotId) as Array<{ event_key: string }>
+    const memberNumberByEvent = new Map(members.map((member, index) => [member.event_key, index + 1]))
+    const snapshot = this.snapshotById(snapshotId)
+    if (snapshot === null) throw new Error(`architect memory snapshot ${snapshotId} is unavailable`)
     const rows = this.db.prepare(`
       SELECT e.event_key, e.statement, e.source_ref, e.event_time,
              e.source_seq, e.turn, e.step
@@ -708,9 +798,13 @@ export class ArchitectMemoryStore {
       JOIN snapshot_member m ON m.event_key = e.event_key
       WHERE m.snapshot_id = ?
       ORDER BY e.event_time DESC, e.source_seq DESC
-    `).all(snapshotId).map(rowMemory)
+    `).all(snapshotId).map((value: unknown) => {
+      const row = rowMemory(value)
+      return { ...row, slice_number: snapshot.sliceNumber, member_number: memberNumberByEvent.get(row.eventKey) ?? 0 }
+    })
     const lines = rows.map(row => {
-      const line = `- ${row.statement}\n`
+      if (!Number.isInteger(row.slice_number) || !Number.isInteger(row.member_number) || row.member_number <= 0) throw new Error(`architect memory snapshot ${snapshotId}: missing memory reference`)
+      const line = `- S${row.slice_number}M${row.member_number} ${row.statement}\n`
       return { ...row, line, lineTokens: tokensOf(line) }
     })
     const totalTokens = lines.reduce((total, row) => total + row.lineTokens, 0)
@@ -745,7 +839,7 @@ export class ArchitectMemoryStore {
 
   pendingForCompaction(compactionId: string): SnapshotRow | null {
     return rowSnapshot(this.db.prepare(`
-      SELECT snapshot_id, session_id, attempt_key, status, compaction_id,
+      SELECT snapshot_id, slice_number, session_id, attempt_key, status, compaction_id,
              source_start_seq, source_through_seq, surface_start_seq, surface_end_seq,
              rendered_text, token_count, fact_count
       FROM snapshot
@@ -759,7 +853,7 @@ export class ArchitectMemoryStore {
     const state = this.sessionState()
     if (state.activeSnapshotId === null) return null
     return rowSnapshot(this.db.prepare(`
-      SELECT snapshot_id, session_id, attempt_key, status, compaction_id,
+      SELECT snapshot_id, slice_number, session_id, attempt_key, status, compaction_id,
              source_start_seq, source_through_seq, surface_start_seq, surface_end_seq,
              rendered_text, token_count, fact_count
       FROM snapshot
@@ -815,7 +909,7 @@ export class ArchitectMemoryStore {
 
   attemptSnapshot(attemptKey: string): SnapshotRow | null {
     return rowSnapshot(this.db.prepare(`
-      SELECT snapshot_id, session_id, attempt_key, status, compaction_id,
+      SELECT snapshot_id, slice_number, session_id, attempt_key, status, compaction_id,
              source_start_seq, source_through_seq, surface_start_seq, surface_end_seq,
              rendered_text, token_count, fact_count
       FROM snapshot
