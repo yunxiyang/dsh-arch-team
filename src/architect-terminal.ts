@@ -4,10 +4,11 @@ import {
   type RequestMessage,
   type ToolHistory,
 } from '@deepseek-ai/dsh-llm'
-import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import {
   type EpochHeader,
   type Session,
+  type UserMessage,
 } from '@deepseek-ai/dsh-session'
 import { appendPluginRecord, pluginRecordOf } from '@deepseek-ai/dsh-session-store'
 import { z } from 'zod'
@@ -258,6 +259,23 @@ export function terminalIntentFor(agent: Agent, turn: number): StoredTerminalInt
     }
   }
   return found
+}
+
+/**
+ * A concluding tool does not cancel input already queued for the next step.
+ * Re-stage that claimed batch so the current turn closes without another model
+ * step and DSH claims the batch at the start of the next turn.
+ */
+export function terminalPreStepDecision(
+  agent: Agent,
+  turn: number,
+  messages: readonly UserMessage[],
+): PreStepDecision | null {
+  if (terminalIntentFor(agent, turn) === null) return null
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    agent.inbox.prepend('next-step', messages[index]!)
+  }
+  return { kind: 'enter', messages: [] }
 }
 
 export function recordTerminalIntent(

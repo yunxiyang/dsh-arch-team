@@ -7,7 +7,7 @@ import {
 import { checkSessionLog, SessionId } from '@deepseek-ai/dsh-session'
 import { ArraySessionData, type SessionDataService } from '@deepseek-ai/dsh-session-data'
 import { Session } from '@deepseek-ai/dsh-session-store'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   actionContent,
   appendUserDisplay,
@@ -17,6 +17,7 @@ import {
   terminalRecoveryRequest,
   terminalIntentFor,
   terminalOptions,
+  terminalPreStepDecision,
   type ArchitectRecoveryDecision,
 } from '../src/architect-terminal.ts'
 
@@ -286,6 +287,35 @@ describe('architect terminal contract', () => {
       data: { turn: 1, step: 1, text: '请确认是否删除旧配置。' },
     })
     expect(session.deriveMessages()).toHaveLength(1)
+  })
+
+  it('defers claimed next-step input after a terminal intent into a new turn', () => {
+    const session = createSession('terminal-next-turn')
+    session.append('turn/start', { turn: 1 })
+    const prepend = vi.fn()
+    const agent = { ...agentWith(session), inbox: { prepend } } as unknown as Agent
+    const first = createUserMessage({
+      content: [{ type: 'text', text: 'late user input' }],
+      source: { kind: 'user' },
+    })
+    const second = createUserMessage({
+      content: [{ type: 'text', text: 'late team input' }],
+      source: { kind: 'user' },
+    })
+
+    expect(terminalPreStepDecision(agent, 1, [first, second])).toBeNull()
+    recordTerminalIntent(agent, 1, 'wait_team')
+
+    expect(terminalPreStepDecision(agent, 1, [first, second])).toEqual({
+      kind: 'enter',
+      messages: [],
+    })
+    expect(prepend.mock.calls).toEqual([
+      ['next-step', second],
+      ['next-step', first],
+    ])
+    expect(terminalPreStepDecision(agent, 2, [first, second])).toBeNull()
+    expect(prepend).toHaveBeenCalledTimes(2)
   })
 
   it('keeps recovery messages distinct from real user input', () => {

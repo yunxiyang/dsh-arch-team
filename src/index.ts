@@ -20,6 +20,7 @@ import { defaultDatabasePath } from './compaction/store.ts'
 import { Interactions } from './interactions.ts'
 import { installTeamTools } from './tools.ts'
 import { Supervisor } from './supervisor.ts'
+import { terminalPreStepDecision } from './architect-terminal.ts'
 import { specialistRoles } from './state/schema.ts'
 import { filterIgnoredSettlements, hasBusinessInput, partitionWaitingInput } from './waiting-user.ts'
 import {
@@ -223,6 +224,15 @@ export async function apply(ctx: Context): Promise<void> {
     const composed = ctx.agentPresets.composedPreset(agent.ctx)
     if (firstTurn && composed !== null && composed !== undefined && composed !== declaredPreset(agent)) {
       throw new Error(`Session ${agent.id}: declared preset ${String(declaredPreset(agent))} is not composed (${composed})`)
+    }
+    if (role === 'architect') {
+      const terminalDecision = terminalPreStepDecision(agent, turn, messages)
+      if (terminalDecision !== null) {
+        // The empty batch closes the completed turn before agent/turn-stopping runs.
+        await interactions.recordUserReply(agent, turn)
+        ctx.logger.info(`arch-team terminal intent already recorded for turn ${turn}; deferred ${messages.length} claimed messages to next turn`)
+        return terminalDecision
+      }
     }
     const actorState = role === undefined ? null : store.read(agent.session)
     const rootState = actorState?.role === 'architect'

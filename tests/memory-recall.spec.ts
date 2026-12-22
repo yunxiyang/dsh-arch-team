@@ -112,7 +112,7 @@ describe('architect memory recall', () => {
     const recall = new MemoryRecall(ctx, () => database)
     const result = await recall.recall({ sessionId: 'session-recall', agent: { session: { id: 'session-recall' } } as never }, { question: '查详情', refs: [firstRef, secondRef] }, llm, new AbortController().signal)
     expect(calls).toHaveLength(1)
-    expect(calls[0]).toContain('从一段历史会话中选出与问题相关的原始记录')
+    expect(calls[0]).toContain('从一段结构化历史会话中选出与问题相关的原始记录')
     expect(calls[0]).toContain('当前片：S1')
     expect(result).toMatchObject({ truncated: true, stopReason: 'limit', omittedAfter: { sliceNumber: 1 } })
     expect(result.irrelevantRefs).toEqual([])
@@ -149,8 +149,43 @@ describe('architect memory recall', () => {
     expect(calls[0]).toContain('当前片：S1')
     expect(calls[0]).toContain('本次线索编号：S1M1、S1M2')
     expect(calls[0]).toContain('用户原文')
-        expect(result.text).toContain('[原文]')
+    expect(calls[0]).toContain('"type":"user/message"')
+    expect(calls[0]).toContain('"role":"user"')
+    expect(calls[0]).toContain('"source":{"kind":"user"}')
+    expect(calls[0]).toContain('"content":[{"type":"text","text":"用户原文"}]')
+    expect(result.text).toContain('[原文]')
     expect(result.text).toContain('用户原文')
+  })
+
+  it('keeps structured tool call metadata in source material', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'arch-team-recall-tool-source-'))
+    roots.push(root)
+    const database = join(root, 'memory.sqlite')
+    const store = new ArchitectMemoryStore('session-recall', database)
+    const snapshot = store.openAttempt({ attemptKey: 'attempt-tool-source', sourceStartSeq: 1, sourceThroughSeq: 1, surfaceStartSeq: 1, surfaceEndSeq: 1 })
+    addFact(store, snapshot, 'attempt-tool-source', 0, '工具调用记忆')
+    const ref = store.memorySlice(1).members[0]!.ref
+    store.close()
+    const calls: string[] = []
+    const llm: MemoryRecallLlm = {
+      provider: 'commander-provider', model: 'commander-model',
+      stream: options => {
+        calls.push(promptOf(options as never))
+        return chunks(JSON.stringify({ segments: [{ fromSeq: 1, throughSeq: 1, refs: [ref] }], irrelevantRefs: [] }))
+      },
+    }
+    const events = [
+      event('tool/call', 1, { callId: 'call-1', name: 'read_task_list', arguments: '{}' }),
+    ]
+    const ctx = { sessionQuery: { observeSession: observe(events) } } as never
+    const recall = new MemoryRecall(ctx, () => database)
+    const result = await recall.recall({ sessionId: 'session-recall', agent: { session: { id: 'session-recall' } } as never }, { question: '查工具调用', refs: [ref] }, llm, new AbortController().signal)
+
+    expect(calls[0]).toContain('"type":"tool/call"')
+    expect(calls[0]).toContain('"callId":"call-1"')
+    expect(calls[0]).toContain('"name":"read_task_list"')
+    expect(calls[0]).toContain('"arguments":"{}"')
+    expect(result.text).toContain('"type":"tool/call"')
   })
 
   it('registers recall only with the architect tool definition and uses live or persisted commander model', async () => {

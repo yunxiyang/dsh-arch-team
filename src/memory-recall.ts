@@ -8,9 +8,10 @@ import {
   createUserMessage,
   type ContentBlock,
   type GenerateOptions,
+  type Message,
   type StreamChunk,
 } from '@deepseek-ai/dsh-llm'
-import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
+import { SessionId, deriveEventMessage, type SessionEvent } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-query'
 import { ArchitectMemoryStore, defaultDatabasePath, type ResolvedMemoryRef } from './compaction/store.ts'
 import { memoryExtractionPrompt, parseMemoryExtraction, type MemoryExtractionSegment } from './compaction/prompts.ts'
@@ -80,40 +81,62 @@ function formatSegments(segments: readonly MemoryRecallSegment[]): string {
     return [`[原文]`, range, segment.text, ...segment.refs.map(ref => `[对应记忆] ${ref}`)].join('\n')
   }).join('\n\n')
 }
-function sliceSourceText(sliceNumber: number, events: readonly SessionEvent[], startSeq: number, endSeq: number): string {
-  const lines: string[] = []
-  for (const event of events) {
-    if (Number(event.seq) < startSeq || Number(event.seq) > endSeq) continue
-    const data = event.data as Record<string, unknown>
-    const message = data.message as { role?: string; content?: unknown[]; source?: { kind?: string; senderSessionId?: string } } | undefined
-    const blocks = message?.content ?? data.content
-    const items: unknown[] = Array.isArray(blocks)
-      ? blocks
-      : blocks !== null && typeof blocks === 'object' && typeof (blocks as { text?: unknown }).text === 'string'
-        ? [blocks]
-        : typeof blocks === 'string' ? [{ type: 'text', text: blocks }] : []
-    const text = items.filter((block: unknown): block is { type: string; text: string } => {
-      if (typeof block !== 'object' || block === null) return false
-      const b = block as { type?: unknown; text?: unknown }; return b.type === 'text' && typeof b.text === 'string'
-    }).map(b => b.text).join('\n').trim()
-    if (event.type === 'tool/call') {
-      const args = typeof data.arguments === 'string' ? data.arguments : JSON.stringify(data.arguments)
-      lines.push(`[seq=${Number(event.seq)}] 工具调用 ${String(data.name)}\n${args}`)
-    } else if (text !== '') {
-      lines.push(`[seq=${Number(event.seq)}] ${text}`)
+function sourceMetadata(source: Message['source']): Record<string, unknown> {
+  const metadata = { ...(source as unknown as Record<string, unknown>) }
+  delete metadata.replayState
+  delete metadata.notifications
+  return metadata
+}
+
+function sourceRecord(event: SessionEvent): Record<string, unknown> | null {
+  if (event.type === 'tool/call') {
+    return {
+      seq: Number(event.seq),
+      type: event.type,
+      callId: event.data.callId,
+      name: event.data.name,
+      arguments: event.data.arguments,
     }
   }
-  return lines.join('\n\n')
+  if (event.type !== 'user/message' && event.type !== 'assistant/message' && event.type !== 'tool/result') {
+    return null
+  }
+  const message = deriveEventMessage(event)
+  if (message === null) return null
+  const content = message.content.filter(block => block.type !== 'reasoning' && block.type !== 'tool-call')
+  if (content.length === 0) return null
+  return {
+    seq: Number(event.seq),
+    type: event.type,
+    role: message.role,
+    source: sourceMetadata(message.source),
+    content,
+    ...(message.role === 'tool' ? { toolCallId: message.toolCallId, isError: message.isError } : {}),
+  }
 }
-function materialExcerpt(sourceText: string, fromSeq: number, throughSeq: number): string {
-  const records = sourceText.split('\n\n').filter(record => {
-    const match = /^\[seq=(\d+)\]/u.exec(record)
-    if (match === null) return false
-    const seq = Number(match[1])
+
+function sliceSourceText(events: readonly SessionEvent[], startSeq: number, endSeq: number): string {
+  const records: string[] = []
+  for (const event of events) {
+    if (Number(event.seq) < startSeq || Number(event.seq) > endSeq) continue
+    const record = sourceRecord(event)
+    if (record !== null) records.push(JSON.stringify(record))
+  }
+  return records.join('\n')
+}
+
+function materialExcerpt(sourceMaterial: string, fromSeq: number, throughSeq: number): string {
+  const records = sourceMaterial.split('\n').filter(line => line.trim() !== '').filter(line => {
+    const record: unknown = JSON.parse(line)
+    if (record === null || typeof record !== 'object' || Array.isArray(record)
+      || typeof (record as { seq?: unknown }).seq !== 'number') {
+      throw new Error('memory recall source record is malformed')
+    }
+    const seq = (record as { seq: number }).seq
     return seq >= fromSeq && seq <= throughSeq
   })
   if (records.length === 0) throw new Error(`memory recall range seq ${fromSeq}–${throughSeq} contains no source records`)
-  return records.join('\n\n')
+  return records.join('\n')
 }
 export class MemoryRecall {
   private readonly stores = new Map<string, ArchitectMemoryStore>()
@@ -133,7 +156,7 @@ export class MemoryRecall {
       signal.throwIfAborted()
       const sliceNumber = group[0]!.sliceNumber
       const range = store.compactionSegmentForSlice(sliceNumber)
-      const sourceText = await this.sliceSource(session.sessionId, sliceNumber, range.startSeq, range.endSeq, signal)
+      const sourceText = await this.sliceSource(session.sessionId, range.startSeq, range.endSeq, signal)
       const prompt = memoryExtractionPrompt({
         question: input.question,
         sliceNumber,
@@ -173,9 +196,9 @@ export class MemoryRecall {
     this.stores.set(sessionId, opened)
     return opened
   }
-  private async sliceSource(sessionId: string, sliceNumber: number, startSeq: number, endSeq: number, signal: AbortSignal): Promise<string> {
+  private async sliceSource(sessionId: string, startSeq: number, endSeq: number, signal: AbortSignal): Promise<string> {
     using observation = await this.ctx.sessionQuery.observeSession(SessionId(sessionId), { signal })
-    return sliceSourceText(sliceNumber, observation.events, startSeq, endSeq)
+    return sliceSourceText(observation.events, startSeq, endSeq)
   }
 }
 
@@ -201,7 +224,7 @@ async function commanderTarget(ctx: Context, architect: Agent, team: TeamBinding
 export function recallToolDefinition() {
   return {
     name: 'recall_memory',
-    description: '除非用户指定，否则不要调用。根据用户指定的问题，从架构师压缩记忆编号附近提取与问题相关的原始详情。refs 使用 S1M2 这类编号；程序按片处理，返回连续会话原文。',
+    description: '除非用户指定，否则不要调用。根据用户指定的问题，从架构师压缩记忆编号附近提取与问题相关的原始详情。refs 使用 S1M2 这类编号；程序按片处理，返回保留 seq、type、role 和 source 的结构化原文。',
     parameters: {
       question: { type: 'string' as const, required: true as const },
       refs: { type: 'array' as const, required: true as const, items: { type: 'string' as const } },
