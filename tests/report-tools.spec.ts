@@ -119,7 +119,7 @@ describe('team report and notification tool boundaries', () => {
     }
   })
 
-  it('returns and consumes interrupted calls from notify_commander after success', async () => {
+  it('replays and consumes interrupted calls from notify_commander after success', async () => {
     const tools: ToolDefinition[] = []
     const agent = {
       ctx: {
@@ -131,12 +131,19 @@ describe('team report and notification tool boundaries', () => {
         },
       },
     } as unknown as Agent
-    const consume = vi.fn()
+    const takeInterrupted = vi.fn(() => [{ name: 'bash', arguments: { command: 'pwd' } }])
+    const replay = vi.fn(async () => ({
+      outcomes: [{
+        name: 'bash',
+        arguments: '{"command":"pwd"}',
+        isError: false,
+        content: [{ type: 'text' as const, text: '/tmp' }],
+      }],
+      concluded: false,
+      additionalContexts: [],
+    }))
     const notifyCommander = vi.fn(async () => undefined)
-    const checkpoint = {
-      interruptedOf: () => [{ name: 'bash', arguments: { command: 'pwd' } }],
-      consume,
-    } as unknown as ContextCheckpoint
+    const checkpoint = { takeInterrupted, replay } as unknown as ContextCheckpoint
     installTeamTools(
       agent,
       'executor',
@@ -151,17 +158,46 @@ describe('team report and notification tool boundaries', () => {
     } as never)
 
     expect(notifyCommander).toHaveBeenCalledWith(expect.anything(), args)
-    expect(consume).toHaveBeenCalledWith(agent)
+    expect(takeInterrupted).toHaveBeenCalledWith(agent)
+    expect(replay).toHaveBeenCalledWith(agent, [{ name: 'bash', arguments: { command: 'pwd' } }], expect.any(AbortSignal))
     expect(value).toEqual({
-      interrupted: [{ name: 'bash', arguments: '{"command":"pwd"}' }],
+      replayed: [{
+        name: 'bash',
+        arguments: '{"command":"pwd"}',
+        isError: false,
+        content: [{ type: 'text', text: '/tmp' }],
+      }],
     })
     expect(tool.output.render(args, value as never)).toEqual([{
       type: 'text',
-      text: '已通知。\n继续执行被拦截的工具调用：\nbash({"command":"pwd"})',
+      text: '已通知。\n已自动执行被拦截的工具调用：\n1. bash({"command":"pwd"}) → 成功\n/tmp',
     }])
   })
 
-  it('returns and consumes interrupted calls from notify_architect after success', async () => {
+  it('renders replayed failures with their real error text', async () => {
+    const tools: ToolDefinition[] = []
+    const agent = { ctx: { tools: { register(tool: ToolDefinition) { tools.push(tool); return () => undefined } } } } as unknown as Agent
+    const checkpoint = {
+      takeInterrupted: () => [{ name: 'failing', arguments: {} }],
+      replay: async () => ({
+        outcomes: [{
+          name: 'failing', arguments: '{}', isError: true,
+          content: [{ type: 'text' as const, text: 'Error: boom' }], error: 'boom',
+        }],
+        concluded: false, additionalContexts: [],
+      }),
+    } as unknown as ContextCheckpoint
+    installTeamTools(agent, 'executor', { notifyCommander: vi.fn(async () => undefined) } as unknown as Interactions, checkpoint)
+    const tool = tools.find(candidate => candidate.name === 'notify_commander')!
+    const value = await tool.execute({ goal: 'g', status: 's' }, { agent, signal: new AbortController().signal } as never) as { replayed: { isError: boolean; error?: string }[] }
+    expect(value.replayed[0]).toMatchObject({ name: 'failing', isError: true, error: 'boom' })
+    expect(tool.output.render({}, value as never)).toEqual([{
+      type: 'text',
+      text: '已通知。\n已自动执行被拦截的工具调用：\n1. failing({}) → 失败\nError: boom',
+    }])
+  })
+
+  it('replays and consumes interrupted calls from notify_architect after success', async () => {
     const tools: ToolDefinition[] = []
     const agent = {
       ctx: {
@@ -173,12 +209,19 @@ describe('team report and notification tool boundaries', () => {
         },
       },
     } as unknown as Agent
-    const consume = vi.fn()
+    const takeInterrupted = vi.fn(() => [{ name: 'delegate', arguments: { target: 'executor', delivery: 'code', work: 'x' } }])
+    const replay = vi.fn(async () => ({
+      outcomes: [{
+        name: 'delegate',
+        arguments: '{"target":"executor","delivery":"code","work":"x"}',
+        isError: false,
+        content: [{ type: 'text' as const, text: '{"accepted":true}' }],
+      }],
+      concluded: false,
+      additionalContexts: [],
+    }))
     const notifyArchitect = vi.fn(async () => undefined)
-    const checkpoint = {
-      interruptedOf: () => [{ name: 'delegate', arguments: { target: 'executor', delivery: 'code', work: 'x' } }],
-      consume,
-    } as unknown as ContextCheckpoint
+    const checkpoint = { takeInterrupted, replay } as unknown as ContextCheckpoint
     installTeamTools(
       agent,
       'commander',
@@ -193,9 +236,15 @@ describe('team report and notification tool boundaries', () => {
     } as never)
 
     expect(notifyArchitect).toHaveBeenCalledWith(expect.anything(), args)
-    expect(consume).toHaveBeenCalledWith(agent)
+    expect(takeInterrupted).toHaveBeenCalledWith(agent)
+    expect(replay).toHaveBeenCalledWith(agent, [{ name: 'delegate', arguments: { target: 'executor', delivery: 'code', work: 'x' } }], expect.any(AbortSignal))
     expect(value).toEqual({
-      interrupted: [{ name: 'delegate', arguments: '{"target":"executor","delivery":"code","work":"x"}' }],
+      replayed: [{
+        name: 'delegate',
+        arguments: '{"target":"executor","delivery":"code","work":"x"}',
+        isError: false,
+        content: [{ type: 'text', text: '{"accepted":true}' }],
+      }],
     })
   })
 
@@ -206,8 +255,8 @@ describe('team report and notification tool boundaries', () => {
       },
     } as unknown as Agent
     const checkpoint = {
-      interruptedOf: () => [],
-      consume: vi.fn(),
+      takeInterrupted: () => [],
+      replay: vi.fn(),
     } as unknown as ContextCheckpoint
 
     for (const [role, name, method] of [
@@ -223,7 +272,7 @@ describe('team report and notification tool boundaries', () => {
         signal: new AbortController().signal,
       } as never)
       expect(notify).toHaveBeenCalledWith(expect.anything(), args)
-      expect(value).toEqual({ interrupted: [] })
+      expect(value).toEqual({ replayed: [] })
       expect(tool.output.render(args, value as never)).toEqual([{ type: 'text', text: '已通知。' }])
     }
   })

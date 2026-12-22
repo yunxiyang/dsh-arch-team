@@ -366,6 +366,38 @@ describe('member context checkpoint', () => {
     expect(architect.guards[0]!({ name: 'bash', arguments: {}, agent: architect.agent } as never)).toBeUndefined()
   })
 
+  it('atomically takes pending interrupted calls and clears the checkpoint state', () => {
+    const f = fixture('arch-team-executor', 5_000)
+    f.checkpoint.observe(f.agent, 1, 1)
+    f.setTokens(5_000 + CONTEXT_GROWTH_LIMIT)
+    f.checkpoint.observe(f.agent, 1, 2)
+    f.checkpoint.installGuard()
+    const guard = f.guards[0]!
+    guard({ name: 'bash', arguments: { command: 'pwd' }, agent: f.agent, callId: 'model-1' } as never)
+    guard({ name: 'write', arguments: { file_path: 'x' }, agent: f.agent, callId: 'model-2' } as never)
+
+    expect(f.checkpoint.takeInterrupted(f.agent)).toEqual([
+      { name: 'bash', arguments: { command: 'pwd' } },
+      { name: 'write', arguments: { file_path: 'x' } },
+    ])
+    expect(f.checkpoint.takeInterrupted(f.agent)).toEqual([])
+    expect(f.checkpoint.interruptedOf(f.agent)).toEqual([])
+    expect(f.checkpoint.pendingOf(f.agent)).toBe(false)
+    // Now that the checkpoint is consumed, ordinary calls are not blocked again.
+    expect(guard({ name: 'bash', arguments: { command: 'pwd' }, agent: f.agent, callId: 'model-3' } as never)).toBeUndefined()
+  })
+
+  it('bypasses only callIds explicitly claimed by this checkpoint instance, never a reserved prefix', () => {
+    const f = fixture('arch-team-executor', 5_000)
+    f.checkpoint.observe(f.agent, 1, 1)
+    f.setTokens(5_000 + CONTEXT_GROWTH_LIMIT)
+    f.checkpoint.observe(f.agent, 1, 2)
+    f.checkpoint.installGuard()
+    const guard = f.guards[0]!
+    // A model-chosen id mimicking a replay prefix must not bypass the checkpoint.
+    expect(guard({ name: 'bash', arguments: { command: 'pwd' }, agent: f.agent, callId: 'arch-team-replay-fake' } as never)).toContain('notify_commander')
+  })
+
   it('rejects checkpoint initialization when no boundary exists', () => {
     const session = { id: 'executor-1', snapshotEvents: () => [] }
     const agent = { id: 'executor-1', session, ctx: {} } as unknown as Agent

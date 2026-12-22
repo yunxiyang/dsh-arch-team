@@ -80,6 +80,7 @@
     "@deepseek-ai/cordis-plugin-loader": "1.2.0",
     "@deepseek-ai/dsh-agent": "0.3.0-rc.1",
     "@deepseek-ai/dsh-agent-loop": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-scope": "0.3.0-rc.1",
     "@deepseek-ai/dsh-agent-preset-registry": "0.3.0-rc.1",
     "@deepseek-ai/dsh-agent-team": "0.3.0-rc.1",
     "@deepseek-ai/dsh-client-locale": "0.3.0-rc.1",

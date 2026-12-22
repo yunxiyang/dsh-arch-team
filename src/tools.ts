@@ -10,37 +10,57 @@ import { commanderHandoffKinds, deliveryKinds, specialistRoles } from './state/s
 const text = { type: 'string' } as const
 const json = (value: unknown) => [{ type: 'text' as const, text: JSON.stringify(value) }]
 const accepted = { type: 'object', additionalProperties: false, properties: { accepted: { type: 'boolean' } } } as const
-const notifyOutput = {
+const replayedResult = {
   type: 'object',
   additionalProperties: false,
   properties: {
-    interrupted: {
+    name: { ...text, required: true },
+    arguments: { ...text, required: true },
+    isError: { type: 'boolean', required: true },
+    content: {
       type: 'array',
       required: true,
       items: {
         type: 'object',
         additionalProperties: false,
-        properties: {
-          name: { ...text, required: true },
-          arguments: { ...text, required: true },
-        },
+        properties: { text: { ...text, required: true } },
       },
+    },
+    error: text,
+  },
+} as const
+const notifyOutput = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    replayed: {
+      type: 'array',
+      required: true,
+      items: replayedResult,
     },
   },
 } as const
+type ReplayOutcomeView = {
+  readonly name: string
+  readonly arguments: string
+  readonly isError: boolean
+  readonly content: readonly { readonly text: string }[]
+  readonly error?: string
+}
 function notifyRender(_args: unknown, value: {
-  interrupted: readonly { name: string; arguments: string }[]
+  replayed: readonly ReplayOutcomeView[]
 }) {
-  return [{
-    type: 'text' as const,
-    text: value.interrupted.length === 0
-      ? '已通知。'
-      : [
-          '已通知。',
-          '继续执行被拦截的工具调用：',
-          ...value.interrupted.map(call => `${call.name}(${call.arguments})`),
-        ].join('\n'),
-  }]
+  if (value.replayed.length === 0) {
+    return [{ type: 'text' as const, text: '已通知。' }]
+  }
+  const lines = ['已通知。', '已自动执行被拦截的工具调用：']
+  value.replayed.forEach((call, index) => {
+    lines.push(`${index + 1}. ${call.name}(${call.arguments}) → ${call.isError ? '失败' : '成功'}`)
+    const resultText = call.content.map(block => block.text).join('')
+    if (resultText.length > 0) lines.push(resultText)
+    else if (call.error !== undefined) lines.push(call.error)
+  })
+  return [{ type: 'text' as const, text: lines.join('\n') }]
 }
 const terminalOutput = {
   type: 'object',
@@ -78,11 +98,19 @@ export function installTeamTools(
 ): () => void {
   const tools: ToolDefinition[] = []
 
-  function interruptedCalls(exec: Parameters<ToolDefinition['execute']>[1]) {
-    return checkpoint?.interruptedOf(exec.agent).map(call => ({
+  async function replayAfterNotify(exec: Parameters<ToolDefinition['execute']>[1]) {
+    const calls = checkpoint?.takeInterrupted(exec.agent) ?? []
+    if (calls.length === 0 || checkpoint === undefined) return { replayed: [] }
+    const replay = await checkpoint.replay(exec.agent!, calls, exec.signal)
+    if (replay.concluded) exec.concludeTurn()
+    for (const context of replay.additionalContexts) exec.deferContext(context)
+    return { replayed: replay.outcomes.map(call => ({
       name: call.name,
-      arguments: JSON.stringify(call.arguments) ?? String(call.arguments),
-    })) ?? []
+      arguments: call.arguments,
+      isError: call.isError,
+      content: [...call.content],
+      ...call.error === undefined ? {} : { error: call.error },
+    })) }
   }
 
   if (role === 'commander') {
@@ -105,10 +133,8 @@ export function installTeamTools(
       },
       output: interruptibleOutput(),
       async execute(args, exec) {
-        const interrupted = interruptedCalls(exec)
         await interactions.notifyArchitect(exec, args)
-        checkpoint?.consume(exec.agent)
-        return { interrupted }
+        return replayAfterNotify(exec)
       },
     }), defineTool({
       name: 'report_architect_result',
@@ -268,10 +294,8 @@ export function installTeamTools(
       },
       output: interruptibleOutput(),
       async execute(args, exec) {
-        const interrupted = interruptedCalls(exec)
         await interactions.notifyCommander(exec, args)
-        checkpoint?.consume(exec.agent)
-        return { interrupted }
+        return replayAfterNotify(exec)
       },
     }), defineTool({
       name: 'report_commander_result',

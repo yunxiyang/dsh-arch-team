@@ -1,10 +1,11 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import type { SessionId } from '@deepseek-ai/dsh-session'
+import type { SessionId, UserMessage } from '@deepseek-ai/dsh-session'
 import type { StateStore } from '../state/store.ts'
 import type { CheckpointState } from '../state/schema.ts'
 import type {} from '@deepseek-ai/dsh-token-meter'
-import type { ToolExecution } from '@deepseek-ai/dsh-tools'
+import type { ToolExecution, ToolExecutionResult } from '@deepseek-ai/dsh-tools'
+import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import { roleForPreset } from '../roles.ts'
 import { replayContextTokensThrough } from './replay-context.ts'
 
@@ -14,6 +15,21 @@ export const COMMANDER_CONTEXT_GROWTH_LIMIT = 12_000
 export interface InterruptedToolCall {
   readonly name: string
   readonly arguments: unknown
+}
+
+/** One replayed call's settled outcome, safe to render in the notify tool result. */
+export interface ReplayOutcome {
+  readonly name: string
+  readonly arguments: string
+  readonly isError: boolean
+  readonly content: { readonly type: 'text'; readonly text: string }[]
+  readonly error?: string
+}
+
+export interface ReplayResult {
+  readonly outcomes: readonly ReplayOutcome[]
+  readonly concluded: boolean
+  readonly additionalContexts: readonly UserMessage[]
 }
 
 
@@ -29,6 +45,10 @@ function notifyToolFor(role: string | undefined): string | undefined {
 export class ContextCheckpoint {
   private readonly states = new Map<SessionId, CheckpointState>()
   private readonly writeChains = new Map<SessionId, Promise<void>>()
+  /** callIds minted in this instance for currently replaying tool calls; they bypass this checkpoint only. */
+  private readonly replayCallIds = new Set<string>()
+  /** Serializes replay per session so duplicate/concurrent notify cannot execute the same calls twice. */
+  private readonly replayChains = new Map<SessionId, Promise<unknown>>()
 
   constructor(
     private readonly ctx: Pick<Context, 'agentPresets' | 'tokenMeter' | 'tools'>,
@@ -157,6 +177,98 @@ export class ContextCheckpoint {
     this.save(agent.session.id, { ...state, pending: false, reanchor: true, interrupted: [] })
   }
 
+  /**
+   * Consume the checkpoint and atomically take ownership of its pending calls.
+   * Returns an empty list when another notify/replay already took them.
+   */
+  takeInterrupted(agent: Agent | undefined): readonly InterruptedToolCall[] {
+    if (agent === undefined) return []
+    const state = this.stateOf(agent.session.id)
+    if (state === undefined) return []
+    const calls = state.interrupted
+    this.save(agent.session.id, { ...state, pending: false, reanchor: true, interrupted: [] })
+    return calls
+  }
+
+  /**
+   * Execute guarded calls after their notify succeeded. Uses the host's full
+   * tool pipeline (policy, other guards, parameter validation, implementation,
+   * result projection) without log so no synthetic assistant/tool pairing is
+   * injected into model history. Results are returned for the notify result.
+   */
+  replay(agent: Agent, calls: readonly InterruptedToolCall[], signal: AbortSignal): Promise<ReplayResult> {
+    const previous = this.replayChains.get(agent.session.id) ?? Promise.resolve()
+    const next = previous.catch(() => undefined).then(() => this.runReplay(agent, calls, signal))
+    this.replayChains.set(agent.session.id, next)
+    void next.finally(() => {
+      if (this.replayChains.get(agent.session.id) === next) this.replayChains.delete(agent.session.id)
+    })
+    return next
+  }
+
+  private async runReplay(agent: Agent, calls: readonly InterruptedToolCall[], signal: AbortSignal): Promise<ReplayResult> {
+    const outcomes: ReplayOutcome[] = []
+    const additionalContexts: UserMessage[] = []
+    let concluded = false
+    for (const call of calls) {
+      if (signal.aborted) {
+        outcomes.push(this.abortedOutcome(call))
+        continue
+      }
+      const callId = ToolCallId(`arch-team-replay-${agent.session.id}-${Date.now()}-${Math.random().toString(36).slice(2)}`)
+      this.replayCallIds.add(callId)
+      try {
+        const batch = await this.ctx.tools.execute({
+          calls: [{
+            type: 'tool-call',
+            id: callId,
+            name: call.name,
+            arguments: JSON.stringify(call.arguments) ?? String(call.arguments),
+          }],
+          signal,
+          agent,
+        })
+        const result = batch.results[0]
+        if (result !== undefined) outcomes.push(this.outcomeOf(call, result.result))
+        concluded ||= batch.concluded
+        additionalContexts.push(...batch.additionalContexts)
+      } catch (error) {
+        outcomes.push({
+          name: call.name,
+          arguments: JSON.stringify(call.arguments) ?? String(call.arguments),
+          isError: true,
+          content: [{ type: 'text', text: `重放失败：${error instanceof Error ? error.message : String(error)}` }],
+          error: error instanceof Error ? error.message : String(error),
+        })
+      } finally {
+        this.replayCallIds.delete(String(callId))
+      }
+    }
+    return { outcomes, concluded, additionalContexts }
+  }
+
+  private abortedOutcome(call: InterruptedToolCall): ReplayOutcome {
+    const error = '重放前已取消，未执行'
+    return {
+      name: call.name,
+      arguments: JSON.stringify(call.arguments) ?? String(call.arguments),
+      isError: true,
+      content: [{ type: 'text', text: `Error: ${error}` }],
+      error,
+    }
+  }
+
+  private outcomeOf(call: InterruptedToolCall, result: ToolExecutionResult): ReplayOutcome {
+    const text = result.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('')
+    return {
+      name: call.name,
+      arguments: JSON.stringify(call.arguments) ?? String(call.arguments),
+      isError: result.isError,
+      content: [{ type: 'text', text }],
+      ...result.isError ? { error: result.error.message } : {},
+    }
+  }
+
   interruptedOf(agent: Agent | undefined): readonly InterruptedToolCall[] {
     return agent === undefined ? [] : [...(this.stateOf(agent.session.id)?.interrupted ?? [])]
   }
@@ -166,6 +278,7 @@ export class ContextCheckpoint {
   guard(execution: Readonly<ToolExecution>): string | undefined {
     const agent = execution.agent
     if (agent === undefined) return undefined
+    if (this.replayCallIds.has(String(execution.callId))) return undefined
     const role = roleForPreset(this.ctx.agentPresets.composedPreset(agent.ctx))
     const notifyTool = notifyToolFor(role)
     if (notifyTool === undefined || execution.name === notifyTool) return undefined
