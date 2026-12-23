@@ -593,9 +593,15 @@ export class Interactions {
 
   async clearWaitingUser(agent: Agent): Promise<void> {
     const state = this.store.read(agent.session)
+    if (state?.role !== 'architect') return
+    await this.clearWaitingState(SessionId(state.rootSessionId))
+  }
+
+  async clearWaitingState(rootId: SessionIdType): Promise<void> {
+    this.waiting.delete(rootId)
+    const state = this.store.read(rootId)
     if (state?.role !== 'architect' || state.waitingUser !== true) return
-    this.waiting.delete(SessionId(state.rootSessionId))
-    await this.setWaitingUser(SessionId(state.rootSessionId), false)
+    await this.setWaitingUser(rootId, false)
   }
 
   cancelQuestions(rootId: SessionIdType): void {

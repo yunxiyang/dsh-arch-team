@@ -60,6 +60,7 @@ export async function apply(ctx: Context): Promise<void> {
     rootId => interactionsRef.current?.cancelQuestions(rootId),
     (rootId, memberId) => interactionsRef.current?.isMemberStopping(rootId, memberId) ?? false,
     rootId => interactionsRef.current?.clearMemberStopping(rootId),
+    rootId => interactionsRef.current?.clearWaitingState(rootId) ?? Promise.resolve(),
   )
   const interactions = new Interactions(ctx, store, team, ledger, rootId => supervisor.stopTeam(rootId))
   interactionsRef.current = interactions

@@ -52,6 +52,7 @@ export class Supervisor {
     private readonly cancelQuestions: (rootId: SessionId) => void,
     private readonly memberStopping: (rootId: SessionId, memberId: SessionId) => boolean,
     private readonly clearMemberStopping: (rootId: SessionId) => void,
+    private readonly clearWaitingState: (rootId: SessionId) => Promise<void>,
   ) {}
 
   start(intervalMs = 1000): void {
@@ -87,6 +88,7 @@ export class Supervisor {
     const rootId = SessionId(state.rootSessionId)
     const root = this.store.read(rootId)
     if (root?.role !== 'architect') throw new Error(`Session ${rootId}: team root is not architect`)
+    await this.clearWaitingState(rootId)
     await this.markStopped(rootId)
     this.cancelQuestions(rootId)
     this.clearMemberStopping(rootId)
@@ -220,6 +222,7 @@ export class Supervisor {
     text: string,
     summary: string,
   ): Promise<void> {
+    await this.clearWaitingState(rootId)
     await this.markStopped(rootId)
     this.cancelQuestions(rootId)
     await this.stopAllLoops(rootId)

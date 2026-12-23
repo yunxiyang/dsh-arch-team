@@ -92,6 +92,15 @@ function fixture(input: {
       if (String(id) === 'architect-1') return root
       return { role: input.role }
     }),
+    withTeamLock: vi.fn(async (_id: unknown, run: (tx: {
+      update: (id: unknown, next: (current: unknown) => unknown) => Promise<unknown>
+    }) => Promise<unknown>) => run({
+      update: async (_id, next) => {
+        const updated = next(root) as typeof root
+        Object.assign(root, updated)
+        return updated
+      },
+    })),
   }
   const ledger = {
     balance: vi.fn((_root: unknown, node: string, peer: string, channel: string) => {
@@ -401,6 +410,16 @@ describe('notify_commander routing', () => {
 })
 
 describe('correction routing', () => {
+  it('clears the in-memory waiting flag even when persistent waitingUser is already false', async () => {
+    const f = fixture({ role: 'architect', waitingUser: false })
+    ;(f.interactions as unknown as { waiting: Set<SessionId> }).waiting.add(SessionId('architect-1'))
+
+    await f.interactions.clearWaitingState(SessionId('architect-1'))
+    await f.interactions.correctCommander(f.exec, { content: '拉回方向。' })
+
+    expect(f.sendMessage).toHaveBeenCalledOnce()
+  })
+
   it('steers the commander from the architect', async () => {
     const f = fixture({ role: 'architect' })
 
