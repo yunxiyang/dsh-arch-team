@@ -110,7 +110,7 @@ describe('architect memory recall', () => {
     const events = Array.from({ length: 4 }, (_, seq) => event('user/message', seq + 1, createUserMessage({ content: [{ type: 'text', text: `原始问题 ${seq + 1} ${'x'.repeat(MEMORY_RECALL_MAX_TOKENS)}` }], source: { kind: 'user' } }) as never))
     const ctx = { sessionQuery: { observeSession: observe(events) } } as never
     const recall = new MemoryRecall(ctx, () => database)
-    const result = await recall.recall({ sessionId: 'session-recall', agent: { session: { id: 'session-recall' } } as never }, { question: '查详情', refs: [firstRef, secondRef] }, llm, new AbortController().signal)
+    const result = await recall.recall({ sessionId: 'session-recall', agent: { session: { id: 'session-recall' } } as never }, { question: '查详情', memories: [{ ref: firstRef, content: '旧片记忆' }, { ref: secondRef, content: '新片记忆' }] }, llm, new AbortController().signal)
     expect(calls).toHaveLength(1)
     expect(calls[0]).toContain('从一段结构化历史会话中选出与问题相关的原始记录')
     expect(calls[0]).toContain('当前片：S1')
@@ -143,7 +143,7 @@ describe('architect memory recall', () => {
     ]
     const ctx = { sessionQuery: { observeSession: observe(events) } } as never
     const recall = new MemoryRecall(ctx, () => database)
-    const result = await recall.recall({ sessionId: 'session-recall', agent: { session: { id: 'session-recall' } } as never }, { question: '查同一片', refs }, llm, new AbortController().signal)
+    const result = await recall.recall({ sessionId: 'session-recall', agent: { session: { id: 'session-recall' } } as never }, { question: '查同一片', memories: refs.map((ref, index) => ({ ref, content: index === 0 ? '同一分片第一条' : '同一分片第二条' })) }, llm, new AbortController().signal)
 
     expect(calls).toHaveLength(1)
     expect(calls[0]).toContain('当前片：S1')
@@ -179,13 +179,52 @@ describe('architect memory recall', () => {
     ]
     const ctx = { sessionQuery: { observeSession: observe(events) } } as never
     const recall = new MemoryRecall(ctx, () => database)
-    const result = await recall.recall({ sessionId: 'session-recall', agent: { session: { id: 'session-recall' } } as never }, { question: '查工具调用', refs: [ref] }, llm, new AbortController().signal)
+    const result = await recall.recall({ sessionId: 'session-recall', agent: { session: { id: 'session-recall' } } as never }, { question: '查工具调用', memories: [{ ref, content: '工具调用记忆' }] }, llm, new AbortController().signal)
 
     expect(calls[0]).toContain('"type":"tool/call"')
     expect(calls[0]).toContain('"callId":"call-1"')
     expect(calls[0]).toContain('"name":"read_task_list"')
     expect(calls[0]).toContain('"arguments":"{}"')
     expect(result.text).toContain('"type":"tool/call"')
+  })
+
+  it('accepts recalled content that includes its reference prefix', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'arch-team-recall-prefix-'))
+    roots.push(root)
+    const database = join(root, 'memory.sqlite')
+    const store = new ArchitectMemoryStore('session-recall', database)
+    const snapshot = store.openAttempt({
+      attemptKey: 'attempt-prefix', sourceStartSeq: 0, sourceThroughSeq: 1,
+      surfaceStartSeq: 0, surfaceEndSeq: 1,
+    })
+    addFact(store, snapshot, 'attempt-prefix', 0, '数据库中的记忆')
+    const ref = store.memorySlice(1).members[0]!.ref
+    store.close()
+    const ctx = {
+      sessionQuery: {
+        observeSession: observe([
+          event('user/message', 0, createUserMessage({ content: [{ type: 'text', text: '旧记忆原文' }], source: { kind: 'user' } }) as never),
+          event('assistant/message', 1, {
+            turn: 1,
+            step: 1,
+            message: createAssistantMessage({ content: [{ type: 'text', text: '相关原文' }], source: { provider: 'test', model: 'test' } }),
+            stream: [],
+          }),
+        ]),
+      },
+    } as never
+    const recall = new MemoryRecall(ctx, () => database)
+    const llm: MemoryRecallLlm = {
+      provider: 'test', model: 'test',
+      stream: () => chunks(JSON.stringify({ segments: [], irrelevantRefs: [ref] })),
+    }
+
+    await expect(recall.recall(
+      { sessionId: 'session-recall', agent: { session: { id: 'session-recall' } } as never },
+      { question: '回忆', memories: [{ ref, content: `${ref} 数据库中的记忆` }] },
+      llm,
+      new AbortController().signal,
+    )).resolves.toMatchObject({ irrelevantRefs: [ref] })
   })
 
   it('registers recall only with the architect tool definition and uses live or persisted commander model', async () => {
@@ -215,11 +254,11 @@ describe('architect memory recall', () => {
     const team = () => ({ state: 'ready', members: { commander: { childId: 'session-commander' } } })
     const tool = createMemoryRecallTool(ctx, architect, team, () => database)
     const exec = { agent: architect, signal: new AbortController().signal } as never
-    const result = await tool.execute({ question: '回忆', refs: [ref] }, exec)
+    const result = await tool.execute({ question: '回忆', memories: [{ ref, content: '需要召回的旧记忆' }] }, exec)
     expect(result).toMatchObject({ text: '', irrelevantRefs: ['S1M1'], unprocessedRefs: [], truncated: false, stopReason: 'complete' })
     expect(requests[0]).toMatchObject({ provider: 'commander-provider', model: 'commander-model' })
     castorLive = false
-    await tool.execute({ question: '回忆', refs: [ref] }, exec)
+    await tool.execute({ question: '回忆', memories: [{ ref, content: '需要召回的旧记忆' }] }, exec)
     expect(requests[1]).toMatchObject({ provider: 'persisted-provider', model: 'persisted-model' })
   })
 })
