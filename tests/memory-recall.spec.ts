@@ -127,7 +127,9 @@ describe('architect memory recall', () => {
     const snapshot = store.openAttempt({ attemptKey: 'attempt-s', sourceStartSeq: 1, sourceThroughSeq: 4, surfaceStartSeq: 1, surfaceEndSeq: 4 })
     addFact(store, snapshot, 'attempt-s', 0, '同一分片第一条')
     addFact(store, snapshot, 'attempt-s', 0, '同一分片第二条')
-    const refs = store.memorySlice(1).members.map(member => member.ref)
+    const members = store.memorySlice(1).members
+    const refs = members.map(member => member.ref)
+    const memories = members.map(member => ({ ref: member.ref, content: member.statement }))
     store.close()
     const calls: string[] = []
     const llm: MemoryRecallLlm = {
@@ -143,7 +145,7 @@ describe('architect memory recall', () => {
     ]
     const ctx = { sessionQuery: { observeSession: observe(events) } } as never
     const recall = new MemoryRecall(ctx, () => database)
-    const result = await recall.recall({ sessionId: 'session-recall', agent: { session: { id: 'session-recall' } } as never }, { question: '查同一片', memories: refs.map((ref, index) => ({ ref, content: index === 0 ? '同一分片第一条' : '同一分片第二条' })) }, llm, new AbortController().signal)
+    const result = await recall.recall({ sessionId: 'session-recall', agent: { session: { id: 'session-recall' } } as never }, { question: '查同一片', memories }, llm, new AbortController().signal)
 
     expect(calls).toHaveLength(1)
     expect(calls[0]).toContain('当前片：S1')
@@ -225,6 +227,53 @@ describe('architect memory recall', () => {
       llm,
       new AbortController().signal,
     )).resolves.toMatchObject({ irrelevantRefs: [ref] })
+  })
+
+  it('describes proactive architect recall and documents every parameter', () => {
+    const definition = recallToolDefinition()
+    const description = definition.description
+    expect(description).toContain('主动回忆')
+    expect(description).toContain('从 <architect-memory> 中选择一条或多条相关记忆')
+    expect(description).toContain('程序按记忆所属的片提取与问题直接相关的历史原文，而不是重写摘要')
+    expect(description).toContain('例如记忆行是 `- S1M2 用户与架构师讨论并确定了记忆压缩方案。`')
+    expect(description).toContain('ref 填 `S1M2`')
+    expect(description).toContain('content 填去掉列表符号和编号后的完整正文 `用户与架构师讨论并确定了记忆压缩方案。`')
+    expect(description).toContain('irrelevantRefs 是在对应历史记录中未找到与本次问题直接相关依据的记忆编号')
+    expect(description).toContain('unprocessedRefs 是本次尚未处理的记忆编号')
+    expect(description).toContain('truncated 表示结果是否因达到上限被截断')
+    expect(description).toContain('stopReason 为 complete 表示所选记忆都已处理完成，为 limit 表示达到上限')
+    expect(description).toContain('tokenCount 是 text 的估算 token 数')
+    expect(description).toContain('单次最多返回约 12K tokens')
+    expect(description).toContain('可以只针对 unprocessedRefs 中的编号继续召回')
+    expect(description).toContain('缩小问题范围后再次召回')
+    expect(description).toContain('没有找到相关原文不代表事情一定没发生')
+    expect(description).not.toContain('Pollux')
+    expect(description).not.toContain('Castor')
+
+    const expectedQuestion = '你希望通过本次回忆搞清楚的具体问题，根据当前工作的需要自行组织，明确希望找回哪些内容，不必照搬用户原话；可以包括判断或全局审查所需的历史依据，若要具体方法、规则、步骤、结构、数据或原文，请指明要这些细节，而不仅是讨论和结论。'
+    const expectedMemories = '从 <architect-memory> 选取与本次目的相关的记忆，可一次多条。'
+    const expectedRef = '实际存在的记忆编号，如 S1M2。'
+    const expectedContent = '该编号对应的完整记忆正文，原样复制，不包含列表符号和编号前缀，不要改写、概括或省略。'
+    expect(definition.parameters.question.description).toBe(expectedQuestion)
+    expect(definition.parameters.memories.description).toBe(expectedMemories)
+    expect(definition.parameters.memories.items.properties.ref.description).toBe(expectedRef)
+    expect(definition.parameters.memories.items.properties.content.description).toBe(expectedContent)
+
+    const tool = createMemoryRecallTool({} as never, {} as never, () => ({ state: 'idle', members: {} }), () => 'unused')
+    expect(tool.description).toBe(description)
+    const registered = tool.parameters as unknown as {
+      properties: {
+        question: { description: string }
+        memories: {
+          description: string
+          items: { properties: { ref: { description: string }; content: { description: string } } }
+        }
+      }
+    }
+    expect(registered.properties.question.description).toBe(expectedQuestion)
+    expect(registered.properties.memories.description).toBe(expectedMemories)
+    expect(registered.properties.memories.items.properties.ref.description).toBe(expectedRef)
+    expect(registered.properties.memories.items.properties.content.description).toBe(expectedContent)
   })
 
   it('registers recall only with the architect tool definition and uses live or persisted commander model', async () => {

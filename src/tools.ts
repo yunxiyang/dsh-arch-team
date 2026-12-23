@@ -238,7 +238,7 @@ export function installTeamTools(
   if (role === 'commander') {
     tools.push(defineTool({
       name: 'delegate',
-      description: '把一片工作分派给一个专业成员。document 表示文档工作并交给 explorer，research 表示基于给定 URL 分析网页资料并交给 searcher，code 交给 executor，review 交给 reviewer，operations 交给 operator；混合交付拆成多次分派。research 的 work 必须列出完整公开 URL、待回答问题、分析范围和期望结论，searcher 不负责搜索或发现来源。work 写清目标、范围、依据和约束。成员结果必须通过 report_commander_result 或 report_commander_failure 的消息正文交回；文件路径不能替代信息；阶段通知使用 notify_commander。目标成员没有开放 task、没有等待中的 question 时才分派。',
+      description: '把一片工作分派给一个专业成员。document 表示文档工作并交给 explorer，research 表示基于给定 URL 分析网页资料并交给 searcher，code 交给 executor，review 表示任务实现审查及约定的本地 Git 提交并交给 reviewer，operations 交给 operator；混合交付拆成多次分派。research 的 work 必须列出完整公开 URL、待回答问题、分析范围和期望结论，searcher 不负责搜索或发现来源。review 的 work 需写清任务要求；审查通常只做任务实现审查，不重复执行单元测试，团队不做实机功能测试/验收，简单修改除非你明确要求否则不提交。work 写清目标、范围、依据和约束。成员结果必须通过 report_commander_result 或 report_commander_failure 的消息正文交回；文件路径不能替代信息；阶段通知使用 notify_commander。目标成员没有开放 task、没有等待中的 question 时才分派。',
       parameters: { target: { ...text, enum: specialistRoles, required: true },
         delivery: { ...text, enum: deliveryKinds, required: true }, work: { ...text, required: true } },
       output: { schema: { type: 'object', additionalProperties: false, properties: { accepted: { type: 'boolean' }, target: text } },
@@ -316,7 +316,7 @@ export function installTeamTools(
     tools.push(defineTool({
       name: 'run_checks', description: role === 'executor'
         ? '运行本次代码和单元测试交付的构建检查或单元测试命令。'
-        : '运行本次功能测试交付的功能测试命令。',
+        : '运行当前审查任务所需的受限构建或测试命令检查，返回退出码、输出和截断状态。它不是任意只读文件或代码查询工具；仅在当前审查任务需要、且实际权限允许时使用，不给默认流程增加重复单元测试或实机验收要求。',
       parameters: { command: { ...text, required: true } },
       output: { schema: { type: 'object', additionalProperties: false, properties: {
         exitCode: { type: 'integer' }, stdout: text, stderr: text, truncated: { type: 'boolean' },

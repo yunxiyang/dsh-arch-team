@@ -249,18 +249,38 @@ async function commanderTarget(ctx: Context, architect: Agent, team: TeamBinding
 export function recallToolDefinition() {
   return {
     name: 'recall_memory',
-    description: '除非用户指定，否则不要调用。根据用户指定的问题，用 memories 里的记忆编号和对应的记忆原文调用；ref 填记忆编号，content 只填去掉编号后的记忆正文，不要带编号前缀。程序按片处理，返回保留 seq、type、role 和 source 的结构化原文。',
+    description: [
+      '主动回忆过去的交流、工作中与当前问题相关的历史原文。',
+      '当你在理解用户意图、考虑方案、做出判断、安排工作或审视团队交回的结果时联想到相关记忆，且需要确认当时的具体要求、约束、决定、决策依据或执行细节，就根据自己想回忆的问题，从 <architect-memory> 中选择一条或多条相关记忆调用本工具；不要没有明确目的地大量召回。',
+      'memories 的每一项对应 <architect-memory> 中的一条记忆：例如记忆行是 `- S1M2 用户与架构师讨论并确定了记忆压缩方案。`，ref 填 `S1M2`，content 填去掉列表符号和编号后的完整正文 `用户与架构师讨论并确定了记忆压缩方案。`，原样复制，不要改写、概括或省略。',
+      '程序按记忆所属的片提取与问题直接相关的历史原文，而不是重写摘要；单次最多返回约 12K tokens。',
+      '返回字段：text 是相关的结构化历史原文（含事件序号 seq、事件类型 type 等及对应的记忆编号）；irrelevantRefs 是在对应历史记录中未找到与本次问题直接相关依据的记忆编号；unprocessedRefs 是本次尚未处理的记忆编号；truncated 表示结果是否因达到上限被截断；stopReason 为 complete 表示所选记忆都已处理完成，为 limit 表示达到上限；tokenCount 是 text 的估算 token 数。',
+      '如果 truncated 为 true 且还需要更多内容，可以只针对 unprocessedRefs 中的编号继续召回，或者缩小问题范围后再次召回。没有找到相关原文不代表事情一定没发生。',
+    ].join(''),
     parameters: {
-      question: { type: 'string' as const, required: true as const },
+      question: {
+        type: 'string' as const,
+        description: '你希望通过本次回忆搞清楚的具体问题，根据当前工作的需要自行组织，明确希望找回哪些内容，不必照搬用户原话；可以包括判断或全局审查所需的历史依据，若要具体方法、规则、步骤、结构、数据或原文，请指明要这些细节，而不仅是讨论和结论。',
+        required: true as const,
+      },
       memories: {
         type: 'array' as const,
+        description: '从 <architect-memory> 选取与本次目的相关的记忆，可一次多条。',
         required: true as const,
         items: {
           type: 'object' as const,
           additionalProperties: false as const,
           properties: {
-            ref: { type: 'string' as const, required: true as const },
-            content: { type: 'string' as const, required: true as const },
+            ref: {
+              type: 'string' as const,
+              description: '实际存在的记忆编号，如 S1M2。',
+              required: true as const,
+            },
+            content: {
+              type: 'string' as const,
+              description: '该编号对应的完整记忆正文，原样复制，不包含列表符号和编号前缀，不要改写、概括或省略。',
+              required: true as const,
+            },
           },
         },
       },
