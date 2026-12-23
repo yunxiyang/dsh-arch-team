@@ -181,7 +181,7 @@ export class Interactions {
       targetAgent,
       exec.agent,
       notification,
-      this.architectTurns.get(targetAgent)?.source === 'notification',
+      this.activeUserArchitectTurn(targetAgent),
       team.root.waitingUser === true,
     )
   }
@@ -637,6 +637,19 @@ export class Interactions {
     this.architectTurns.set(agent, { turn, source })
   }
 
+  /**
+   * Whether the architect currently has an active turn started by real user
+   * input. The open turn and current turn number come from the host boundary;
+   * a stale in-memory record from a finished turn is never reused.
+   */
+  private activeUserArchitectTurn(agent: Agent): boolean {
+    if (agent.status !== 'running') return false
+    const boundary = this.ctx.agents.turnBoundaryOf(agent.session)
+    if (boundary.openTurnStartSeq === null) return false
+    const current = this.architectTurns.get(agent)
+    return current?.turn === boundary.lastTurn && current.source === 'user'
+  }
+
   async recordUserReply(agent: Agent, turn: number): Promise<void> {
     const state = this.store.read(agent.session)
     if (state?.role !== 'architect') throw new TeamError(`Session ${agent.id}: user reply belongs to the architect`, 'ARCH_ROLE_MISMATCH')
@@ -923,12 +936,18 @@ export class Interactions {
     target: Agent,
     sender: Agent,
     notification: TeamNotification,
-    activeNotificationTurn: boolean,
+    activeUserTurn: boolean,
     waitingUser: boolean,
   ): void {
     if (this.disposed) throw new TeamError('Team interactions stopped', 'ARCH_STOPPED')
-    const steer = activeNotificationTurn || waitingUser
-    const pending = steer ? target.inbox.nextStep : target.inbox.nextTurn
+    // Only an active turn explicitly started by user input is left to finish
+    // and receives the notification on the queued next turn. Every other turn
+    // (notification/other source) and an idle architect are steered, which
+    // wakes a new turn when there is no active loop. While waiting for the
+    // user, queue into next-step without waking; the waiting pre-step keeps it
+    // parked until authentic user input arrives.
+    const steer = !activeUserTurn
+    const pending = steer || waitingUser ? target.inbox.nextStep : target.inbox.nextTurn
     const tail = pending.at(-1)
     const pendingBatch = tail !== undefined
       && tail.source.kind === TEAM_NOTIFICATION_SOURCE
@@ -946,6 +965,11 @@ export class Interactions {
       if (target.inbox.replace(pendingBatch.id, combined)) return
     }
     const message = this.notificationMessage(sender, [notification])
+    if (waitingUser) {
+      // Non-waking queue write: same next-step inbox, no extra turn while waiting.
+      target.send(message, 'next-step', false)
+      return
+    }
     if (steer) {
       target.steer(message)
       return

@@ -146,7 +146,7 @@ report_architect_failure
 
 上下文检查点（指挥官 12K、其余受检查角色 24K，状态按 session 持久化到 storage）：`commander` 与五个专业成员（不含 architect）各自跨 turn 持续累计上下文锚点、每 step 观察；`commander` 增长达到 12,000 tokens、其他角色达到 24,000 tokens 后全局 `tools.guard` 阻止除其阶段通知工具（`notify_architect` / `notify_commander`）外的其它工具，并记录被挡的原始工具调用（名称与解析后的参数）。对应阶段通知成功后重置 anchor（检查点后的首次观察重锚），程序按原顺序、用原参数把被挡调用交给宿主 `ctx.tools.execute` 的真实工具管道自动执行（不写工具调用/结果日志，不伪造 assistant/tool 配对；结果与错误通过本次 notify 工具结果的 `replayed` 字段反馈给模型）；模型无需再次调用被挡工具。重放使用新的内部 callId，仅对本次已认领的重放调用跳过本插件自己的 checkpoint guard，仍经过宿主策略、其它 guard、Agent 工具可见性/权限（`tools.restrict`、动态 `AgentToolRegistry`）、参数校验与工具实现；通知失败不会启动重放，待执行调用保留。重放按顺序逐条执行，单条报错不影响后续；已取消的调用不执行且返回错误；`concludesTurn` 与 `additionalContexts` 经外层 notify 执行透传。同一通知的并发/重复执行只会认领并重放一次，跨进程或中断后不盲重放（未执行项随中断结束）。每次成功 `compaction/end`（无 error）后，在首个实际模型请求前注入一对假的阶段通知调用与结果，参数和结果都写“压缩成功”；失败压缩不重置、不注入，创建和恢复会话时不注入。
 
-通知路由：成员 `notify_commander` 用 steer 送到指挥官下一 step；架构师正在处理通知触发的 turn 时，`notify_architect` 用 `next-step` 插入下一步；用户输入触发的 turn 与空闲时收到的通知用 `next-turn`（空闲时经 followup 唤醒且不重复唤醒），通知 turn 收到用户输入后也回到 `next-turn`。连续尾部同源通知合并为一条批次消息并保持顺序、结构化 `notifications` 数组；架构师 `waiting_user` 时合并到 `next-step` 且不唤醒，真实用户回复后以 `arch-team-notify` 专属来源 deferred 注入（不视为用户输入、不丢弃）。
+通知路由：成员 `notify_commander` 用 steer 送到指挥官下一 step；架构师只有当前活动轮明确由用户输入发起（`source=user`）时，`notify_architect` 才用 `next-turn` 排队，等该轮结束后下一轮通过 followup 一起注入；通知轮、其它来源轮以及无活动 loop/空闲时都用 `steer` 插入 `next-step` 并唤醒（空闲时由 host 的 steer 直接开始新 turn）。连续尾部同源通知合并为一条批次消息并保持顺序、结构化 `notifications` 数组；架构师 `waiting_user` 时不唤醒（`send(next-step,false)` 暂存并合并），真实用户回复后以 `arch-team-notify` 专属来源 deferred 注入（不视为用户输入、不丢弃）。
 
 架构师发起新的 `work` 前，当前不能已经有开放的 architect↔commander `work`；`activeTask` 仍为 true 表示团队会话仍活动，不阻止开始下一项 `work`。指挥官向专业成员 `delegate` 前，目标成员不能有开放 `task`，也不能有等待回答的 `question`；否则必须先用 `report_commander_result` / `report_commander_failure` 或 `member_reply` 收口。
 
@@ -215,7 +215,7 @@ member_reply
 
 `notify_commander` 可多次使用，汇报自最近一次 `notify_commander` 工具结果以来完成的进度和仍存在的问题；发送后继续当前工作，不结束任务，不改变账本。`report_commander_result` / `report_commander_failure` 每次分派只允许一次，成功和失败都必须显式收口；最终结论或收口信息写入 `content`，不要求重复之前发送过的 `notify_commander`。
 
-指挥官向架构师使用同样的阶段通知语义：`notify_architect` 可多次调用，不结清 `work`；`report_architect_result` / `report_architect_failure` 每次 `work` 只调用一次并结清 `work`，调用前所有成员 `task` 必须已结清。指挥官的通知按尾部同源批次合并后投递到架构师 `next-turn`；架构师等待用户时合并到 `next-step` 且不唤醒。
+指挥官向架构师使用同样的阶段通知语义：`notify_architect` 可多次调用，不结清 `work`；`report_architect_result` / `report_architect_failure` 每次 `work` 只调用一次并结清 `work`，调用前所有成员 `task` 必须已结清。指挥官的通知按尾部同源批次合并后投递到架构师：用户活动轮用 `next-turn`，其余活动/空闲用 `steer(next-step)`；架构师等待用户时合并到 `next-step` 且不唤醒。
 
 角色不匹配、混合交付和无法继续的任务都属于 `report_commander_failure`。指挥官收到失败回报后先判断退回原因：角色不匹配时改派正确成员，混合交付时拆单，不向同一成员原样重试。
 

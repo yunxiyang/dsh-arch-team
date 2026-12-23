@@ -12,14 +12,20 @@ function fixture(input: {
   readonly taskBalance?: number
   readonly workBalance?: number
   readonly openTasks?: string[]
+  readonly architectStatus?: 'idle' | 'running'
+  readonly architectTurnOpen?: boolean
 }) {
   const signal = new AbortController().signal
   const caller = {
     id: input.role === 'architect' ? 'architect-1' : input.role === 'commander' ? 'commander-1' : 'executor-1',
     session: {},
   } as unknown as Agent
+  let architectTurnOpen = input.architectTurnOpen ?? false
+  let architectStatus = input.architectStatus ?? (architectTurnOpen ? 'running' : 'idle')
   const target = {
     id: input.role === 'commander' ? 'architect-1' : input.role === 'architect' ? 'commander-1' : 'commander-1',
+    get status() { return architectStatus },
+    get session() { return { id: 'architect-1' } },
     inbox: {
       nextTurn: [] as UserMessage[],
       nextStep: [] as UserMessage[],
@@ -105,6 +111,12 @@ function fixture(input: {
     on: vi.fn(() => () => undefined),
     agents: {
       get: vi.fn((id: SessionId) => id === target.id ? target : undefined),
+      turnBoundaryOf: vi.fn(() => ({
+        openTurnStartSeq: architectTurnOpen ? 1 : null,
+        lastStepStartSeq: null,
+        lastStepBoundary: null,
+        lastTurn: architectTurnOpen ? 1 : 0,
+      })),
     },
     subagents: { sendMessage },
   }
@@ -134,12 +146,14 @@ function fixture(input: {
     signal,
     target,
     teams,
+    setArchitectIdle() { architectTurnOpen = false; architectStatus = 'idle' },
   }
 }
 
 describe('notify_architect routing', () => {
-  it('queues a commander notification for architect next-turn instead of steering its active turn', async () => {
-    const f = fixture({ role: 'commander' })
+  it('queues a commander notification for architect next-turn while an active user turn is running', async () => {
+    const f = fixture({ role: 'commander', architectStatus: 'running', architectTurnOpen: true })
+    f.interactions.classifyArchitectTurn(f.architectAgent, 1, [{ source: { kind: 'user' } }] as never)
 
     await f.interactions.notifyArchitect(f.exec, {
       goal: '确认当前实现',
@@ -175,7 +189,7 @@ describe('notify_architect routing', () => {
   })
 
   it('holds the notification without waking the architect while waiting for the user', async () => {
-    const f = fixture({ role: 'commander', waitingUser: true })
+    const f = fixture({ role: 'commander', waitingUser: true, architectStatus: 'idle', architectTurnOpen: false })
 
     await f.interactions.notifyArchitect(f.exec, {
       goal: '目标',
@@ -183,11 +197,15 @@ describe('notify_architect routing', () => {
     })
 
     expect(f.target.followup).not.toHaveBeenCalled()
-    expect(f.target.steer).toHaveBeenCalledWith(expect.any(Object))
+    expect(f.target.steer).not.toHaveBeenCalled()
+    expect(f.target.send).toHaveBeenCalledWith(expect.any(Object), 'next-step', false)
+    expect(f.nextStep).toHaveLength(1)
+    expect(f.nextTurn).toHaveLength(0)
   })
 
-  it('merges consecutive notifications into one next-turn batch', async () => {
-    const f = fixture({ role: 'commander' })
+  it('merges consecutive notifications into one next-turn batch while an active user turn runs', async () => {
+    const f = fixture({ role: 'commander', architectStatus: 'running', architectTurnOpen: true })
+    f.interactions.classifyArchitectTurn(f.architectAgent, 1, [{ source: { kind: 'user' } }] as never)
 
     await f.interactions.notifyArchitect(f.exec, { goal: '目标一', status: '状态一' })
     await f.interactions.notifyArchitect(f.exec, { goal: '目标二', status: '状态二' })
@@ -214,12 +232,16 @@ describe('notify_architect routing', () => {
   })
 
   it('merges notifications in next-step while the architect waits for the user', async () => {
-    const f = fixture({ role: 'commander', waitingUser: true })
+    const f = fixture({ role: 'commander', waitingUser: true, architectStatus: 'idle', architectTurnOpen: false })
 
     await f.interactions.notifyArchitect(f.exec, { goal: '目标一', status: '状态一' })
     await f.interactions.notifyArchitect(f.exec, { goal: '目标二', status: '状态二' })
 
-    expect(f.target.steer).toHaveBeenCalledOnce()
+    expect(f.target.steer).not.toHaveBeenCalled()
+    expect(f.target.followup).not.toHaveBeenCalled()
+    // Second notification merges into the first parked next-step batch via replace().
+    expect(f.target.send).toHaveBeenCalledTimes(1)
+    expect(f.target.send).toHaveBeenCalledWith(expect.any(Object), 'next-step', false)
     expect(f.replace).toHaveBeenCalledOnce()
     expect(f.nextStep).toHaveLength(1)
     expect(f.nextTurn).toHaveLength(0)
@@ -234,7 +256,7 @@ describe('notify_architect routing', () => {
   })
 
   it('keeps a user-triggered architect turn separate from notifications', async () => {
-    const f = fixture({ role: 'commander' })
+    const f = fixture({ role: 'commander', architectStatus: 'running', architectTurnOpen: true })
     f.interactions.classifyArchitectTurn(f.architectAgent, 1, [{ source: { kind: 'user' } }] as never)
 
     await f.interactions.notifyArchitect(f.exec, { goal: '目标一', status: '状态一' })
@@ -246,8 +268,21 @@ describe('notify_architect routing', () => {
     expect(f.nextStep).toHaveLength(0)
   })
 
+  it('after a user turn ends idle, the next notification steers and wakes instead of queuing', async () => {
+    const f = fixture({ role: 'commander', architectStatus: 'running', architectTurnOpen: true })
+    f.interactions.classifyArchitectTurn(f.architectAgent, 1, [{ source: { kind: 'user' } }] as never)
+    await f.interactions.notifyArchitect(f.exec, { goal: '用户轮通知', status: '状态' })
+    expect(f.target.followup).toHaveBeenCalledOnce()
+
+    f.setArchitectIdle()
+    await f.interactions.notifyArchitect(f.exec, { goal: '空闲通知', status: '状态' })
+
+    expect(f.target.steer).toHaveBeenCalledOnce()
+    expect(f.target.followup).toHaveBeenCalledOnce()
+  })
+
   it('steers new notifications to the next step of a notification-triggered architect turn', async () => {
-    const f = fixture({ role: 'commander' })
+    const f = fixture({ role: 'commander', architectStatus: 'running', architectTurnOpen: true })
     f.interactions.classifyArchitectTurn(f.architectAgent, 1, [{ source: { kind: 'arch-team-notify' } }] as never)
 
     await f.interactions.notifyArchitect(f.exec, { goal: '目标一', status: '状态一' })
@@ -267,7 +302,7 @@ describe('notify_architect routing', () => {
   })
 
   it('returns notifications to next-turn once user input belongs to an architect turn', async () => {
-    const f = fixture({ role: 'commander' })
+    const f = fixture({ role: 'commander', architectStatus: 'running', architectTurnOpen: true })
     f.interactions.classifyArchitectTurn(f.architectAgent, 1, [{ source: { kind: 'arch-team-notify' } }] as never)
     f.interactions.classifyArchitectTurn(f.architectAgent, 1, [{ source: { kind: 'user' } }] as never)
     f.interactions.classifyArchitectTurn(f.architectAgent, 1, [{ source: { kind: 'working-directory' } }] as never)
@@ -279,14 +314,52 @@ describe('notify_architect routing', () => {
   })
 
   it('does not let a new architect turn inherit the previous notification origin', async () => {
-    const f = fixture({ role: 'commander' })
+    const f = fixture({ role: 'commander', architectStatus: 'running', architectTurnOpen: true })
     f.interactions.classifyArchitectTurn(f.architectAgent, 1, [{ source: { kind: 'arch-team-notify' } }] as never)
     f.interactions.classifyArchitectTurn(f.architectAgent, 2, [{ source: { kind: 'working-directory' } }] as never)
 
     await f.interactions.notifyArchitect(f.exec, { goal: '目标', status: '状态' })
 
-    expect(f.target.send).not.toHaveBeenCalled()
-    expect(f.target.followup).toHaveBeenCalledOnce()
+    // A new non-user turn does not inherit notification/user origin; only
+    // user-origin active turns queue next-turn, so this turn is steered.
+    expect(f.target.followup).not.toHaveBeenCalled()
+    expect(f.target.steer).toHaveBeenCalledOnce()
+  })
+
+  it('steers and wakes an idle architect with no active turn or remembered source', async () => {
+    const f = fixture({ role: 'commander', architectStatus: 'idle', architectTurnOpen: false })
+
+    await f.interactions.notifyArchitect(f.exec, { goal: '空闲通知', status: '状态' })
+
+    expect(f.target.followup).not.toHaveBeenCalled()
+    expect(f.target.steer).toHaveBeenCalledOnce()
+    expect(f.nextStep).toHaveLength(1)
+    expect(f.nextTurn).toHaveLength(0)
+    expect(f.target.steer).toHaveBeenCalledWith(expect.objectContaining({
+      source: expect.objectContaining({ kind: 'arch-team-notify' }),
+    }))
+  })
+
+  it('steers notifications into an active non-user (other) turn', async () => {
+    const f = fixture({ role: 'commander', architectStatus: 'running', architectTurnOpen: true })
+    f.interactions.classifyArchitectTurn(f.architectAgent, 1, [{ source: { kind: 'subagent-settled' } }] as never)
+
+    await f.interactions.notifyArchitect(f.exec, { goal: '其它轮通知', status: '状态' })
+
+    expect(f.target.followup).not.toHaveBeenCalled()
+    expect(f.target.steer).toHaveBeenCalledOnce()
+    expect(f.nextStep).toHaveLength(1)
+    expect(f.nextTurn).toHaveLength(0)
+  })
+
+  it('does not reuse a stale user-turn record after a newer user turn is no longer active', async () => {
+    const f = fixture({ role: 'commander', architectStatus: 'idle', architectTurnOpen: false })
+    f.interactions.classifyArchitectTurn(f.architectAgent, 1, [{ source: { kind: 'user' } }] as never)
+
+    await f.interactions.notifyArchitect(f.exec, { goal: '空闲通知', status: '状态' })
+
+    expect(f.target.followup).not.toHaveBeenCalled()
+    expect(f.target.steer).toHaveBeenCalledOnce()
   })
 })
 

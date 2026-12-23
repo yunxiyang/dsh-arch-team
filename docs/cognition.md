@@ -43,7 +43,7 @@ dsh-arch-team 是一个运行在 DeepSeek Harness 上的固定团队插件。
    - `notify_commander`（阶段通知，可重复，不记账）
    - `report_commander_result` / `report_commander_failure`（最终收口，结清 task）
 
-`notify_architect` 与 `notify_commander` 只发送阶段通知（goal/status 非空），汇报自最近一次工具结果以来完成的进度和仍存在的问题；它们不结束当前工作、不修改任务清单、不改变账本。架构师处理通知触发的 turn 时，`notify_architect` 用 `next-step` 插入下一步；用户输入触发的 turn 与空闲时用 `next-turn`，通知 turn 收到用户输入后也回到 `next-turn`。连续尾部的同源通知合并为一批并保持顺序；架构师 `waiting_user` 时合并进 `next-step` 且不唤醒，真实用户回复后作为 `arch-team-notify` 专属来源注入。
+`notify_architect` 与 `notify_commander` 只发送阶段通知（goal/status 非空），汇报自最近一次工具结果以来完成的进度和仍存在的问题；它们不结束当前工作、不修改任务清单、不改变账本。架构师只有当前活动轮明确由用户输入发起时，`notify_architect` 才用 `next-turn` 排队等下一轮一起注入；通知轮、其它来源轮和无活动 loop/空闲时都用 `steer` 插入 `next-step` 并唤醒（空闲时由 host 的 steer 开始新 turn）。连续尾部的同源通知合并为一批并保持顺序；架构师 `waiting_user` 时不唤醒并暂存 `next-step`，真实用户回复后作为 `arch-team-notify` 专属来源注入。
 
 `correct_member(target, content)` 由指挥官向当前存在开放 task 的直属专业成员发送方向纠正；`correct_commander(content)` 由架构师向当前工作中的指挥官发送方向纠正。两者都直接插入目标的下一步（steer），不记账；纠正动作限定在活动团队工作内，`correct_member` 在发送前校验目标成员开放 task，`correct_commander` 在发送前校验当前 `work` 仍开放。
 
