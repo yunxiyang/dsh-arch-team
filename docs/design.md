@@ -327,7 +327,7 @@ balance[A][B][channel] + balance[B][A][channel] = 0
 
 ### 5.6 用户通道
 
-用户消息形成 `user → architect`；架构师 turn 收尾形成 `architect → user`。`user` 不保存正文、不纳入团队净额、不参与 Supervisor 唤醒；`settleTeam` 只清团队通道，`reset` 清包括 `user` 在内的全部余额。真实用户输入只在该批 pre-step 被 `next()` 与 CacheGuard 实际放行（enter）后记账；CacheGuard 因压缩/停止拒绝不记账，压缩成功重排后的同一消息只在重新放行时记一笔（user 可累积多笔，逐笔回复结清）。
+用户消息形成 `user → architect`；架构师 turn 收尾形成 `architect → user`。`user` 不保存正文、不纳入团队净额、不参与 Supervisor 唤醒；`settleTeam` 只清团队通道，`reset` 清包括 `user` 在内的全部余额。真实用户输入只在该批 pre-step 被 `next()` 与 CacheGuard 实际放行（enter）后记账；CacheGuard 因压缩/停止拒绝不记账，压缩成功重排后的同一消息只在重新放行时记一笔（user 可累积多笔，逐笔回复结清）。静默自动压缩与手动“先压缩”共用延迟流程，只在插件内顺序调用宿主官方 `/compact`；官方入口返回错误、超时抛错等失败最多共尝试 5 次（含首次），成功才按原顺序重排原输入一次，五次失败只显示一次包含尝试次数与最后原因的终态提示且不重排/不记账；命令服务或固定命令不可用时直接报错不重试，用户停止/跳过与取消不重新启动压缩（官方明确取消结果在重试中立即停止并给出取消提示、不重排），静默开关变化不影响已开始流程。
 
 ## 6. 工作状态
 

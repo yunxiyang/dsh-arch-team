@@ -1,4 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
+
+const appendUserDisplaySpy = vi.fn()
+vi.mock('../src/architect-terminal.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/architect-terminal.ts')>()
+  return { ...actual, appendUserDisplay: (...args: unknown[]) => appendUserDisplaySpy(...args) }
+})
 import type { Agent, ModelSelection, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import type { Context } from '@deepseek-ai/cordis'
 import { ReasoningEffortId, createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -53,9 +59,12 @@ function fixture(input: {
       selected: input.choose === undefined ? [] : [input.choose],
     }],
   }))
-  const execute = vi.fn(async () => ({
+  const execute = vi.fn(async (_agent: unknown, _line: string, _attachments: readonly unknown[], _signal: AbortSignal): Promise<{
+    commandId: string
+    result: { kind: 'success' | 'error'; text: string; cancelled?: boolean }
+  }> => ({
     commandId: 'architect-cache-compact',
-    result: { kind: 'success' as const, text: 'Compacted' },
+    result: { kind: 'success', text: 'Compacted' },
   }))
   const send = vi.fn()
   const contextPressure = vi.fn(() => ({
@@ -314,5 +323,203 @@ describe('architect cache guard', () => {
       expect.any(AbortSignal),
     ))
     await vi.waitFor(() => expect(f.send).toHaveBeenCalledWith(f.message, 'next-turn', true))
+  })
+})
+
+
+describe('cache guard compaction retry', () => {
+  it.each([
+    ['silent', undefined, true],
+    ['manual', CACHE_GUARD_LABEL_COMPACT, false],
+  ] as const)('%s succeeds on first attempt without extra attempts', async (_name, choose, silentMode) => {
+    const f = fixture({ choose, silentMode, baselineTools: [tool('reply_user')], currentTools: [tool('delegate')] })
+    await expect(f.guard.guard({ agent: f.agent, role: 'architect', step: 1, messages: [f.message], selection, decision: f.decision, signal: new AbortController().signal })).resolves.toEqual({ kind: 'reject' })
+    await vi.waitFor(() => expect(f.send).toHaveBeenCalledWith(f.message, 'next-turn', true))
+    expect(f.execute).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['silent', undefined, true],
+    ['manual', CACHE_GUARD_LABEL_COMPACT, false],
+  ] as const)('%s retries after 2 failures and succeeds on attempt 3', async (_name, choose, silentMode) => {
+    const f = fixture({ choose, silentMode, baselineTools: [tool('reply_user')], currentTools: [tool('delegate')] })
+    f.execute.mockReset()
+    f.execute.mockResolvedValueOnce({ commandId: '1', result: { kind: 'error', text: 'first error' } })
+    f.execute.mockResolvedValueOnce({ commandId: '2', result: { kind: 'error', text: 'second error' } })
+    f.execute.mockResolvedValueOnce({ commandId: '3', result: { kind: 'success', text: 'Compacted' } })
+    await f.guard.guard({ agent: f.agent, role: 'architect', step: 1, messages: [f.message], selection, decision: f.decision, signal: new AbortController().signal })
+    await vi.waitFor(() => expect(f.send).toHaveBeenCalledWith(f.message, 'next-turn', true))
+    expect(f.execute).toHaveBeenCalledTimes(3)
+  })
+
+  it('retries thrown timeout-like errors and succeeds on after 4 failures', async () => {
+    const f = fixture({ choose: undefined, silentMode: true, baselineTools: [tool('reply_user')], currentTools: [tool('delegate')] })
+    f.execute.mockReset()
+    f.execute.mockRejectedValueOnce(new Error('timeout 1'))
+    f.execute.mockRejectedValueOnce(new Error('timeout 2'))
+    f.execute.mockRejectedValueOnce(new Error('timeout 3'))
+    f.execute.mockRejectedValueOnce(new Error('timeout 4'))
+    f.execute.mockResolvedValueOnce({ commandId: '5', result: { kind: 'success', text: 'Compacted' } })
+    await f.guard.guard({ agent: f.agent, role: 'architect', step: 1, messages: [f.message], selection, decision: f.decision, signal: new AbortController().signal })
+    await vi.waitFor(() => expect(f.send).toHaveBeenCalledWith(f.message, 'next-turn', true))
+    expect(f.execute).toHaveBeenCalledTimes(5)
+    expect(f.execute.mock.calls.every(call => call[1] === '/compact' && Array.isArray(call[2]) && call[2].length === 0)).toBe(true)
+  })
+})
+
+
+describe('cache guard compaction terminal failures and guards', () => {
+  it('stops after exactly 5 returned errors and displays one final message with attempt count and last cause', async () => {
+    appendUserDisplaySpy.mockClear()
+    const f = fixture({ choose: undefined, silentMode: true, baselineTools: [tool('reply_user')], currentTools: [tool('delegate')] })
+    f.execute.mockReset()
+    for (let i = 1; i <= 5; i += 1) {
+      f.execute.mockResolvedValueOnce({ commandId: String(i), result: { kind: 'error', text: `failure-${i}` } })
+    }
+    await f.guard.guard({ agent: f.agent, role: 'architect', step: 1, messages: [f.message], selection, decision: f.decision, signal: new AbortController().signal })
+    await vi.waitFor(() => expect(appendUserDisplaySpy).toHaveBeenCalledTimes(1))
+    expect(f.execute).toHaveBeenCalledTimes(5)
+    expect(f.send).not.toHaveBeenCalled()
+    const message = String(appendUserDisplaySpy.mock.calls[0]?.[2])
+    expect(message).toContain('已尝试 5 次')
+    expect(message).toContain('failure-5')
+    expect(message).not.toContain('failure-1')
+  })
+
+  it('stops after exactly 5 thrown errors and does not requeue or display intermediate errors', async () => {
+    appendUserDisplaySpy.mockClear()
+    const f = fixture({ choose: CACHE_GUARD_LABEL_COMPACT, baselineTools: [tool('reply_user')], currentTools: [tool('delegate')] })
+    f.execute.mockReset()
+    for (let i = 1; i <= 5; i += 1) {
+      f.execute.mockRejectedValueOnce(new Error(`timeout-${i}`))
+    }
+    await f.guard.guard({ agent: f.agent, role: 'architect', step: 1, messages: [f.message], selection, decision: f.decision, signal: new AbortController().signal })
+    await vi.waitFor(() => expect(appendUserDisplaySpy).toHaveBeenCalledTimes(1))
+    expect(f.execute).toHaveBeenCalledTimes(5)
+    expect(f.send).not.toHaveBeenCalled()
+    const message = String(appendUserDisplaySpy.mock.calls[0]?.[2])
+    expect(message).toContain('已尝试 5 次')
+    expect(message).toContain('timeout-5')
+  })
+
+  it('does not compact or requeue when waiting for idle fails', async () => {
+    appendUserDisplaySpy.mockClear()
+    const f = fixture({ choose: undefined, silentMode: true, baselineTools: [tool('reply_user')], currentTools: [tool('delegate')] })
+    ;(f.agent as unknown as { whenIdle: () => Promise<void> }).whenIdle = async () => { throw new Error('idle failed') }
+    await f.guard.guard({ agent: f.agent, role: 'architect', step: 1, messages: [f.message], selection, decision: f.decision, signal: new AbortController().signal })
+    await vi.waitFor(() => expect(appendUserDisplaySpy).toHaveBeenCalledTimes(1))
+    expect(f.execute).not.toHaveBeenCalled()
+    expect(f.send).not.toHaveBeenCalled()
+    expect(String(appendUserDisplaySpy.mock.calls[0]?.[2])).toContain('idle failed')
+  })
+
+  it('does not compact or retry for an explicit stop or skip choice', async () => {
+    for (const choice of [CACHE_GUARD_LABEL_STOP, undefined] as const) {
+      const f = fixture({ choose: choice, baselineTools: [tool('reply_user')], currentTools: [tool('delegate')] })
+      await f.guard.guard({ agent: f.agent, role: 'architect', step: 1, messages: [f.message], selection, decision: f.decision, signal: new AbortController().signal })
+      expect(f.execute).not.toHaveBeenCalled()
+      expect(f.send).not.toHaveBeenCalled()
+    }
+  })
+
+  it('shows clear error and does not requeue when commands service is unavailable', async () => {
+    appendUserDisplaySpy.mockClear()
+    const f = fixture({ choose: undefined, silentMode: true, baselineTools: [tool('reply_user')], currentTools: [tool('delegate')] })
+    const ctx = f.guard as unknown as { ctx: { get: (name: string) => unknown } }
+    ctx.ctx.get = (name: string) => name === 'commands' ? undefined : undefined
+    await f.guard.guard({ agent: f.agent, role: 'architect', step: 1, messages: [f.message], selection, decision: f.decision, signal: new AbortController().signal })
+    await vi.waitFor(() => expect(appendUserDisplaySpy).toHaveBeenCalledTimes(1))
+    expect(String(appendUserDisplaySpy.mock.calls[0]?.[2])).toContain('没有可用的命令服务')
+    expect(f.send).not.toHaveBeenCalled()
+  })
+  it('requeues all original messages once after success in their original order without extra compaction', async () => {
+    const f = fixture({ choose: undefined, silentMode: true, baselineTools: [tool('reply_user')], currentTools: [tool('delegate')] })
+    f.execute.mockReset()
+    f.execute.mockResolvedValue({ commandId: 'ok', result: { kind: 'success', text: 'Compacted' } })
+    const second = createUserMessage({ content: [{ type: 'text', text: 'second' }], source: { kind: 'user' } })
+    await f.guard.guard({ agent: f.agent, role: 'architect', step: 1, messages: [f.message, second], selection, decision: { kind: 'enter', messages: [f.message, second] }, signal: new AbortController().signal })
+    await vi.waitFor(() => expect(f.send).toHaveBeenCalledTimes(2))
+    expect(f.execute).toHaveBeenCalledTimes(1)
+    expect(f.send.mock.calls).toEqual([
+      [f.message, 'next-turn', true],
+      [second, 'next-turn', false],
+    ])
+  })
+
+  it('does not retry when commands.execute reports undefined and emits a clear error', async () => {
+    const f = fixture({ choose: undefined, silentMode: true, baselineTools: [tool('reply_user')], currentTools: [tool('delegate')] })
+    f.execute.mockReset()
+    f.execute.mockResolvedValueOnce(undefined as never)
+    await f.guard.guard({ agent: f.agent, role: 'architect', step: 1, messages: [f.message], selection, decision: f.decision, signal: new AbortController().signal })
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1))
+    expect(f.send).not.toHaveBeenCalled()
+    expect(f.execute).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not retry compaction after a successful compaction whose requeue throws', async () => {
+    appendUserDisplaySpy.mockClear()
+    const f = fixture({ choose: undefined, silentMode: true, baselineTools: [tool('reply_user')], currentTools: [tool('delegate')] })
+    f.execute.mockReset()
+    f.execute.mockResolvedValueOnce({ commandId: '1', result: { kind: 'success', text: 'Compacted' } })
+    f.send.mockImplementation(() => { throw new Error('send failed') })
+    await f.guard.guard({ agent: f.agent, role: 'architect', step: 1, messages: [f.message], selection, decision: f.decision, signal: new AbortController().signal })
+    await vi.waitFor(() => expect(f.send).toHaveBeenCalledTimes(1))
+    expect(f.execute).toHaveBeenCalledTimes(1)
+    expect(appendUserDisplaySpy).toHaveBeenCalledTimes(1)
+    expect(String(appendUserDisplaySpy.mock.calls[0]?.[2])).toContain('send failed')
+  })
+})
+
+
+describe('cache guard official compaction cancellation', () => {
+  for (const entry of [
+    ['silent', undefined, true],
+    ['manual', CACHE_GUARD_LABEL_COMPACT, false],
+  ] as const) {
+    it(`${entry[0]} stops retries for official Compaction cancelled result and shows one clear cancellation`, async () => {
+      appendUserDisplaySpy.mockClear()
+      const f = fixture({ choose: entry[1], silentMode: entry[2], baselineTools: [tool('reply_user')], currentTools: [tool('delegate')] })
+      f.execute.mockReset()
+      f.execute.mockResolvedValueOnce({ commandId: 'cancel', result: { kind: 'error', text: 'Compaction cancelled.' } })
+      await f.guard.guard({ agent: f.agent, role: 'architect', step: 1, messages: [f.message], selection, decision: f.decision, signal: new AbortController().signal })
+      await vi.waitFor(() => expect(appendUserDisplaySpy).toHaveBeenCalledTimes(1))
+      expect(f.execute).toHaveBeenCalledTimes(1)
+      expect(f.send).not.toHaveBeenCalled()
+      const message = String(appendUserDisplaySpy.mock.calls[0]?.[2])
+      expect(message).toContain('缓存前缀压缩已取消')
+      expect(message).not.toContain('已尝试 5 次')
+      expect(message).not.toMatch(/timeout|abort/i)
+    })
+  }
+
+  it('prefers structured cancelled flag and stops retries even with another error text', async () => {
+    appendUserDisplaySpy.mockClear()
+    const f = fixture({ choose: undefined, silentMode: true, baselineTools: [tool('reply_user')], currentTools: [tool('delegate')] })
+    f.execute.mockReset()
+    f.execute.mockResolvedValueOnce({ commandId: 'cancel-flag', result: { kind: 'error', text: 'another reason', cancelled: true } })
+    await f.guard.guard({ agent: f.agent, role: 'architect', step: 1, messages: [f.message], selection, decision: f.decision, signal: new AbortController().signal })
+    await vi.waitFor(() => expect(appendUserDisplaySpy).toHaveBeenCalledTimes(1))
+    expect(f.execute).toHaveBeenCalledTimes(1)
+    expect(f.send).not.toHaveBeenCalled()
+    expect(String(appendUserDisplaySpy.mock.calls[0]?.[2])).toContain('缓存前缀压缩已取消')
+  })
+
+  it('does not treat timeout or abort texts as explicit cancellation and still retries no more than 5 times', async () => {
+    appendUserDisplaySpy.mockClear()
+    const f = fixture({ choose: undefined, silentMode: true, baselineTools: [tool('reply_user')], currentTools: [tool('delegate')] })
+    f.execute.mockReset()
+    f.execute.mockResolvedValueOnce({ commandId: 'timeout', result: { kind: 'error', text: 'Compaction timeout' } })
+    f.execute.mockResolvedValueOnce({ commandId: 'abort', result: { kind: 'error', text: 'command abort' } })
+    f.execute.mockResolvedValueOnce({ commandId: 'abort-2', result: { kind: 'error', text: 'Compaction cancelled (timeout)' } })
+    f.execute.mockRejectedValueOnce(new Error('aborted timeout'))
+    f.execute.mockRejectedValueOnce(new Error('timeout 5'))
+    await f.guard.guard({ agent: f.agent, role: 'architect', step: 1, messages: [f.message], selection, decision: f.decision, signal: new AbortController().signal })
+    await vi.waitFor(() => expect(appendUserDisplaySpy).toHaveBeenCalledTimes(1))
+    expect(f.execute).toHaveBeenCalledTimes(5)
+    expect(f.send).not.toHaveBeenCalled()
+    const message = String(appendUserDisplaySpy.mock.calls[0]?.[2])
+    expect(message).toContain('已尝试 5 次')
+    expect(message).toContain('timeout 5')
+    expect(message).not.toContain('缓存前缀压缩已取消')
   })
 })
