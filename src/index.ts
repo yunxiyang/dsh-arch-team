@@ -7,6 +7,7 @@ import { CacheGuard } from './host/cache-guard.ts'
 import { ContextCheckpoint } from './host/context-checkpoint.ts'
 import { MemberBoundary } from './host/member-boundary.ts'
 import { watchLedgerState } from './host/ledger-state.ts'
+import { watchLedgerView } from './host/ledger-view.ts'
 import { replayContextProjectionDefinition } from './host/replay-context.ts'
 import { watchSubagentCompact } from './host/subagent-compact.ts'
 import { watchCommanderModel } from './host/commander-model.ts'
@@ -49,6 +50,7 @@ export async function apply(ctx: Context): Promise<void> {
   watchSubagentCompact(ctx, store)
   if (!nativeModelSelection) watchCommanderModel(ctx, store)
   watchRolePrompt(ctx, store)
+  watchLedgerView(ctx, store, ledger)
   const silentModes = new SilentModeStore()
   watchSilentMode(ctx, silentModes)
   const interactionsRef: { current?: Interactions } = {}

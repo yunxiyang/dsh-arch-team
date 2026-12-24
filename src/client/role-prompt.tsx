@@ -1,9 +1,11 @@
 import { useEffect, useState, type ReactNode } from 'react'
+import { LedgerPanel } from './ledger-view.tsx'
 
 const ROLE_PROMPT_ROUTE = 'api/dsh-arch-team/role-prompt'
 const ROLE_PROMPT_DRAFT_PREFIX = 'dsh.arch-team.role-prompt.draft.'
 
 export const ROLE_PROMPT_VIEW_ID = 'arch-team-role-prompt'
+export const LEDGER_VIEW_ID = 'arch-team-team-ledger'
 export const ROLE_PROMPT_ROLES = [
   'architect',
   'commander',
@@ -355,6 +357,43 @@ export function installRolePromptView(ctx: RolePromptClientContext): () => void 
   }
 
   const stopCurrent = current.subscribe(sync)
+  sync()
+  return () => {
+    stopCurrent()
+    stopProjection?.()
+    disposeView?.()
+  }
+}
+
+export function registerLedgerView(ctx: RolePromptClientContext): () => void {
+  const binding = ctx.uiSession.adapter.current
+  let subscribedProjection: RolePromptProjection | undefined
+  let stopProjection: (() => void) | undefined
+  let disposeView: (() => void) | undefined
+  const sync = (): void => {
+    const value = binding.getSnapshot()
+    const projection = value.keyedHooks.projection?.('agentPreset')
+    if (projection !== subscribedProjection) {
+      stopProjection?.()
+      stopProjection = undefined
+      subscribedProjection = projection
+      stopProjection = projection?.subscribe(sync)
+    }
+    const preset = projection?.getSnapshot()
+    const visible = value.key !== undefined && visiblePreset(preset)
+    if (visible && disposeView === undefined) {
+      disposeView = ctx.slots.inject('conversation.view', () => ctx.slots.register({
+        name: 'conversation.view',
+        id: LEDGER_VIEW_ID,
+        order: 41,
+        label: '账本',
+      }, LedgerPanel))
+    } else if (!visible && disposeView !== undefined) {
+      disposeView()
+      disposeView = undefined
+    }
+  }
+  const stopCurrent = binding.subscribe(sync)
   sync()
   return () => {
     stopCurrent()

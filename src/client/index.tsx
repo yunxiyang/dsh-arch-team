@@ -1,6 +1,6 @@
 import { useMemo, type ReactNode } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
-import { MarkdownText, type MarkdownLabels } from '@deepseek-ai/dsh-client-ui-primitives'
+import { MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {} from '@deepseek-ai/dsh-client-ui-commands/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
@@ -19,7 +19,8 @@ import {
   CacheGuardPromptPanel,
   isCacheGuardPendingQuestion,
 } from './cache-guard.tsx'
-import { installRolePromptView, type RolePromptClientContext } from './role-prompt.tsx'
+import { installRolePromptView, registerLedgerView, type RolePromptClientContext } from './role-prompt.tsx'
+import { useMarkdownLabels } from './markdown-labels.ts'
 import { TeamRecoveryAction } from './team-recovery.tsx'
 import { SilentModeToggle } from './silent-mode.tsx'
 
@@ -188,21 +189,6 @@ const terminalDisplayDefinition: ConversationNodeDefinition<TerminalDisplayState
       text: context.state.text,
     },
   },
-}
-
-function useMarkdownLabels(t?: (key: string, params?: Record<string, unknown>) => string): MarkdownLabels {
-  return useMemo<MarkdownLabels>(() => ({
-    code: {
-      copyLabel: t?.('copy') ?? '复制',
-      copiedLabel: t?.('copied') ?? '已复制',
-      toolbarLabels: {
-        codeLabel: t?.('codeBlock.title') ?? '代码',
-        wrapLabel: t?.('codeBlock.wrap') ?? '自动换行',
-        unwrapLabel: t?.('codeBlock.unwrap') ?? '取消自动换行',
-      },
-    },
-    footnotes: t?.('markdown.footnotes') ?? '脚注',
-  }), [t])
 }
 
 function TerminalDisplayView({ node, t }: TerminalDisplayViewProps) {
@@ -397,6 +383,7 @@ export function apply(raw: Context): void {
   const ctx = raw as ClientContext
   ctx.effect(installStyles, 'arch-team-agent-network: styles')
   ctx.effect(() => installRolePromptView(ctx as unknown as RolePromptClientContext), 'arch-team-role-prompt: view')
+  ctx.effect(() => registerLedgerView(ctx as unknown as RolePromptClientContext), 'arch-team-ledger: view')
   ctx.effect(() => ctx.uiConversation.events.register(terminalDisplayDefinition), 'arch-team-terminal-display: node')
   ctx.effect(
     () => ctx.uiConversation.events.register(commanderReportDefinition),
