@@ -156,6 +156,196 @@ describe('automatic replay through the real host tool pipeline', () => {
     expect(duplicate.replayed).toEqual([])
   })
 
+  it('passes notify_architect replay through the real host output validation', async () => {
+    const h = await harness({ preset: 'arch-team-commander', sessionId: 'commander-1' })
+    const interactions = {
+      notifyArchitect: vi.fn(async () => undefined),
+      delegate: vi.fn(async () => ({ accepted: true, target: 'executor' })),
+    }
+    installTeamTools(h.agent, 'commander', interactions as unknown as Interactions, h.checkpoint)
+    await h.ctx.tools.execute({
+      calls: [{ type: 'tool-call', id: ToolCallId('cmd-delegate-1'), name: 'delegate',
+        arguments: JSON.stringify({ target: 'executor', delivery: 'code', work: 'do x' }) }],
+      agent: h.agent,
+      signal: new AbortController().signal,
+    })
+    const result = await h.ctx.tools.execute({
+      calls: [{ type: 'tool-call', id: ToolCallId('notify-1'), name: 'notify_architect',
+        arguments: JSON.stringify({ goal: '分派前', status: '准备分派' }) }],
+      agent: h.agent,
+      signal: new AbortController().signal,
+    })
+    expect(interactions.notifyArchitect).toHaveBeenCalledOnce()
+    expect(interactions.delegate).toHaveBeenCalledOnce()
+    expect(result.results[0]!.result.isError).toBe(false)
+    expect(result.results[0]!.result.value).toEqual({
+      replayed: [{
+        name: 'delegate',
+        arguments: '{"target":"executor","delivery":"code","work":"do x"}',
+        isError: false,
+        content: [{ type: 'text', text: '{"accepted":true,"target":"executor"}' }],
+      }],
+    })
+    const rendered = JSON.stringify(result.results[0]!.result.content)
+    expect(rendered).toContain('已通知。')
+    expect(rendered).toContain('delegate')
+    // Empty replay queue remains a valid response through the same host output validation.
+    const empty = await h.ctx.tools.execute({
+      calls: [{ type: 'tool-call', id: ToolCallId('notify-2'), name: 'notify_architect',
+        arguments: JSON.stringify({ goal: '完成', status: '已分派' }) }],
+      agent: h.agent,
+      signal: new AbortController().signal,
+    })
+    expect(empty.results[0]!.result.isError).toBe(false)
+    expect(empty.results[0]!.result.value).toEqual({ replayed: [] })
+    expect(interactions.notifyArchitect).toHaveBeenCalledTimes(2)
+    expect(interactions.delegate).toHaveBeenCalledOnce()
+  })
+
+  it('passes notify_commander replay through the real host output validation', async () => {
+    const h = await harness({ role: 'executor' })
+    const interactions = {
+      notifyCommander: vi.fn(async () => undefined),
+      reportCommanderResult: vi.fn(async () => ({ accepted: true })),
+    }
+    installTeamTools(h.agent, 'executor', interactions as unknown as Interactions, h.checkpoint)
+    await h.ctx.tools.execute({
+      calls: [{ type: 'tool-call', id: ToolCallId('model-report-1'), name: 'report_commander_result',
+        arguments: JSON.stringify({ content: '# 443-Q 完成' }) }],
+      agent: h.agent,
+      signal: new AbortController().signal,
+    })
+    const result = await h.ctx.tools.execute({
+      calls: [{ type: 'tool-call', id: ToolCallId('notify-1'), name: 'notify_commander',
+        arguments: JSON.stringify({ goal: '交付 443-Q', status: '已完成' }) }],
+      agent: h.agent,
+      signal: new AbortController().signal,
+    })
+    expect(interactions.notifyCommander).toHaveBeenCalledOnce()
+    expect(interactions.reportCommanderResult).toHaveBeenCalledOnce()
+    expect(result.results[0]!.result.isError).toBe(false)
+    expect(result.results[0]!.result.value).toEqual({
+      replayed: [{
+        name: 'report_commander_result',
+        arguments: '{"content":"# 443-Q 完成"}',
+        isError: false,
+        content: [{ type: 'text', text: '{"accepted":true}' }],
+      }],
+    })
+    const empty = await h.ctx.tools.execute({
+      calls: [{ type: 'tool-call', id: ToolCallId('notify-2'), name: 'notify_commander',
+        arguments: JSON.stringify({ goal: '完成', status: '已交付' }) }],
+      agent: h.agent,
+      signal: new AbortController().signal,
+    })
+    expect(empty.results[0]!.result.isError).toBe(false)
+    expect(empty.results[0]!.result.value).toEqual({ replayed: [] })
+    expect(interactions.reportCommanderResult).toHaveBeenCalledOnce()
+  })
+
+  it('validates notify output boundaries for failed, cancelled, empty, and unknown content fields', async () => {
+    const h = await harness({ role: 'executor' })
+    h.ctx.tools.register(defineTool({
+      name: 'failing',
+      description: 'fails',
+      parameters: {},
+      output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+      execute: async () => { throw new Error('boom') },
+    }))
+    const notifyCommander = vi.fn(async () => undefined)
+    installTeamTools(h.agent, 'executor', { notifyCommander } as unknown as Interactions, h.checkpoint)
+    await h.ctx.tools.execute({
+      calls: [{ type: 'tool-call', id: ToolCallId('fail-1'), name: 'failing', arguments: '{}' }],
+      agent: h.agent,
+      signal: new AbortController().signal,
+    })
+    const failed = await h.ctx.tools.execute({
+      calls: [{ type: 'tool-call', id: ToolCallId('notify-fail'), name: 'notify_commander',
+        arguments: JSON.stringify({ goal: 'g', status: 's' }) }],
+      agent: h.agent,
+      signal: new AbortController().signal,
+    })
+    expect(failed.results[0]!.result.isError).toBe(false)
+    expect(failed.results[0]!.result.value).toMatchObject({
+      replayed: [{
+        name: 'failing', isError: true,
+        content: [{ type: 'text', text: 'Error: boom' }], error: 'boom',
+      }],
+    })
+    const empty = await h.ctx.tools.execute({
+      calls: [{ type: 'tool-call', id: ToolCallId('notify-empty'), name: 'notify_commander',
+        arguments: JSON.stringify({ goal: 'g', status: 's2' }) }],
+      agent: h.agent,
+      signal: new AbortController().signal,
+    })
+    expect(empty.results[0]!.result.isError).toBe(false)
+    expect(empty.results[0]!.result.value).toEqual({ replayed: [] })
+
+    // An aborted replay still produces a valid non-empty text block through the real host validation.
+    const originalTake = h.checkpoint.takeInterrupted.bind(h.checkpoint)
+    const originalReplay = h.checkpoint.replay.bind(h.checkpoint)
+    const controller = new AbortController()
+    controller.abort()
+    const cancelled = await h.ctx.tools.execute({
+      calls: [{ type: 'tool-call', id: ToolCallId('notify-cancel'), name: 'notify_commander',
+        arguments: JSON.stringify({ goal: 'g', status: 's3' }) }],
+      agent: h.agent,
+      signal: controller.signal,
+    })
+    expect(cancelled.results[0]!.result.isError).toBe(true)
+    h.checkpoint.takeInterrupted = () => [{ name: 'echo', arguments: { text: 'x' } }]
+    h.checkpoint.replay = async () => ({
+      outcomes: [{ name: 'echo', arguments: '{"text":"x"}', isError: true,
+        content: [{ type: 'text' as const, text: 'Error: 重放前已取消，未执行' }], error: '重放前已取消，未执行' }],
+      concluded: false, additionalContexts: [],
+    })
+    const cancelledReplay = await h.ctx.tools.execute({
+      calls: [{ type: 'tool-call', id: ToolCallId('notify-cancel-2'), name: 'notify_commander',
+        arguments: JSON.stringify({ goal: 'g', status: 's3b' }) }],
+      agent: h.agent,
+      signal: new AbortController().signal,
+    })
+    expect(cancelledReplay.results[0]!.result.isError).toBe(false)
+    expect(cancelledReplay.results[0]!.result.value).toMatchObject({
+      replayed: [{ name: 'echo', isError: true,
+        content: [{ type: 'text', text: 'Error: 重放前已取消，未执行' }] }],
+    })
+    h.checkpoint.takeInterrupted = originalTake
+    h.checkpoint.replay = originalReplay
+    const tool = h.ctx.tools.get('notify_commander', h.agent)!
+
+    // The exact output schema is compiled with the literal type constraint and remains strict.
+    const schema = tool.output.schema
+    const block = (schema as { properties?: { replayed?: { items?: { properties?: { content?: { items?: unknown } } } } } })
+      .properties?.replayed?.items?.properties?.content?.items as {
+        type?: string
+        additionalProperties?: boolean
+        properties?: Record<string, { required?: boolean; const?: string; type?: string }>
+      }
+    expect(block.type).toBe('object')
+    expect(block.additionalProperties).toBe(false)
+    expect(block.properties?.type).toEqual({ type: 'string', const: 'text' })
+    expect(block.properties?.text).toEqual({ type: 'string' })
+
+    // Unknown extra properties on replayed content blocks are rejected by strict host output validation.
+    h.checkpoint.takeInterrupted = () => [{ name: 'x', arguments: {} }]
+    h.checkpoint.replay = async () => ({
+      outcomes: [{ name: 'x', arguments: '{}', isError: false,
+        content: [{ type: 'text' as const, text: 'ok', extra: true } as never] }],
+      concluded: false, additionalContexts: [],
+    })
+    const bad = await h.ctx.tools.execute({
+      calls: [{ type: 'tool-call', id: ToolCallId('notify-extra'), name: 'notify_commander',
+        arguments: JSON.stringify({ goal: 'g', status: 's4' }) }],
+      agent: h.agent,
+      signal: new AbortController().signal,
+    })
+    expect(bad.results[0]!.result.isError).toBe(true)
+    expect(JSON.stringify(bad.results[0]!.result.content)).toContain('is not a declared property')
+    h.checkpoint.takeInterrupted = originalTake
+    h.checkpoint.replay = originalReplay
+  })
+
   it('replays after notify_architect for the commander (delegate route) with real execution', async () => {
     const h = await harness({ preset: 'arch-team-commander', sessionId: 'commander-1' })
     const interactions = {

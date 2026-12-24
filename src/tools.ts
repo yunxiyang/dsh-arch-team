@@ -23,7 +23,10 @@ const replayedResult = {
       items: {
         type: 'object',
         additionalProperties: false,
-        properties: { text: { ...text, required: true } },
+        properties: {
+          type: { type: 'string', const: 'text', required: true },
+          text: { ...text, required: true },
+        },
       },
     },
     error: text,
@@ -44,7 +47,7 @@ type ReplayOutcomeView = {
   readonly name: string
   readonly arguments: string
   readonly isError: boolean
-  readonly content: readonly { readonly text: string }[]
+  readonly content: readonly { readonly type: 'text'; readonly text: string }[]
   readonly error?: string
 }
 function notifyRender(_args: unknown, value: {
