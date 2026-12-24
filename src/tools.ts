@@ -5,7 +5,7 @@ import type {} from '@deepseek-ai/dsh-shell'
 import type { Interactions } from './interactions.ts'
 import type { ContextCheckpoint } from './host/context-checkpoint.ts'
 import type { Role } from './roles.ts'
-import { commanderHandoffKinds, deliveryKinds, specialistRoles } from './state/schema.ts'
+import { deliveryKinds, specialistRoles } from './state/schema.ts'
 
 const text = { type: 'string' } as const
 const json = (value: unknown) => [{ type: 'text' as const, text: JSON.stringify(value) }]
@@ -115,13 +115,21 @@ export function installTeamTools(
 
   if (role === 'commander') {
     tools.push(defineTool({
-      name: 'team_handoff',
-      description: '向架构师提问或回答它的问题。你与架构师运行在不同执行环境，content 是跨 Agent 交付的唯一载体，架构师无法读取成员文件或运行现场。ask 发起问题，reply 回答开放问题；中间报告和最终交付使用 report_architect_* 工具。',
-      parameters: { kind: { ...text, enum: commanderHandoffKinds, required: true },
-        content: { ...text, required: true } },
+      name: 'ask_architect',
+      description: '向架构师提出一个需要它回答的问题（async_question 消息问答）。发送并记入账本后立即返回，不结束当前 turn，也不挂起工具调用；之后架构师用 reply_commander 回答。需要架构师判断或补充信息时使用；中间报告和最终交付使用 notify_architect / report_architect_*，不要用本工具代替。content 是问题正文，完整写清问题、背景和已知信息。',
+      parameters: { content: { ...text, required: true } },
       output: { schema: accepted, render: (_args, value) => json(value) },
       async execute(args, exec) {
-        await interactions.handoff(exec, args)
+        await interactions.askArchitect(exec, args)
+        return { accepted: true as const }
+      },
+    }), defineTool({
+      name: 'reply_architect',
+      description: '回答架构师当前等待的问题（结清架构师用 ask_commander 发来的 async_question）。content 是完整答复；调用成功后账本中这笔 async_question 关闭。不要用它回复架构师对你提问的 reply_commander，也不要把它当作自己的提问工具。',
+      parameters: { content: { ...text, required: true } },
+      output: { schema: accepted, render: (_args, value) => json(value) },
+      async execute(args, exec) {
+        await interactions.replyArchitect(exec, args)
         return { accepted: true as const }
       },
     }), defineTool({
@@ -172,7 +180,7 @@ export function installTeamTools(
       execute: ({ content }, exec) => interactions.updateTaskList(exec, { content }),
     }), defineTool({
       name: 'correct_commander',
-      description: '向当前正在执行的指挥官发送方向纠正。纠正会直接插入指挥官的下一步，不结清当前 work，也不结束架构师当前 turn；只在团队工作活动期使用。content 写清指挥官当前哪里偏离了目标以及应该修正到的方向。',
+      description: '向当前正在执行的指挥官发送方向纠正。纠正会直接插入指挥官的下一步，并原样追加到当前开放 work 的纠正记录（不改变余额、不结清 work），不结束架构师当前 turn；只在团队工作活动期使用。content 写清指挥官当前哪里偏离了目标以及应该修正到的方向。',
       parameters: { content: { ...text, required: true } },
       output: { schema: accepted, render: (_args, value) => json(value) },
       async execute(args, exec) {
@@ -214,7 +222,7 @@ export function installTeamTools(
         interactions.architectTool(exec, { kind: 'ask_commander', content }, display),
     }), defineTool({
       name: 'reply_commander',
-      description: '回答指挥官当前等待的问题并结束当前 turn。content 是完整答复；display 是需要展示给用户的说明。',
+      description: '回答指挥官当前等待的问题（结清指挥官用 ask_architect 发来的 async_question）并结束当前 turn。content 是完整答复；display 是需要展示给用户的说明。',
       parameters: { content: { ...text, required: true }, display: text },
       output: { schema: terminalOutput, render: terminalRender },
       execute: ({ content, display }, exec) =>
@@ -238,7 +246,7 @@ export function installTeamTools(
   if (role === 'commander') {
     tools.push(defineTool({
       name: 'delegate',
-      description: '把一片工作分派给一个专业成员。document 表示文档工作并交给 explorer，research 表示基于给定 URL 分析网页资料并交给 searcher，code 交给 executor，review 表示任务实现审查及约定的本地 Git 提交并交给 reviewer，operations 交给 operator；混合交付拆成多次分派。research 的 work 必须列出完整公开 URL、待回答问题、分析范围和期望结论，searcher 不负责搜索或发现来源。review 的 work 需写清任务要求；审查通常只做任务实现审查，不重复执行单元测试，团队不做实机功能测试/验收，简单修改除非你明确要求否则不提交。work 写清目标、范围、依据和约束。成员结果必须通过 report_commander_result 或 report_commander_failure 的消息正文交回；文件路径不能替代信息；阶段通知使用 notify_commander。目标成员没有开放 task、没有等待中的 question 时才分派。',
+      description: '把一片工作分派给一个专业成员。document 表示文档工作并交给 explorer，research 表示基于给定 URL 分析网页资料并交给 searcher，code 交给 executor，review 表示任务实现审查及约定的本地 Git 提交并交给 reviewer，operations 交给 operator；混合交付拆成多次分派。research 的 work 必须列出完整公开 URL、待回答问题、分析范围和期望结论，searcher 不负责搜索或发现来源。review 的 work 需写清任务要求；审查通常只做任务实现审查，不重复执行单元测试，团队不做实机功能测试/验收，简单修改除非你明确要求否则不提交。work 写清目标、范围、依据和约束。成员结果必须通过 report_commander_result 或 report_commander_failure 的消息正文交回；文件路径不能替代信息；阶段通知使用 notify_commander。目标成员没有开放 task、没有等待中的 blocking_question 时才分派。',
       parameters: { target: { ...text, enum: specialistRoles, required: true },
         delivery: { ...text, enum: deliveryKinds, required: true }, work: { ...text, required: true } },
       output: { schema: { type: 'object', additionalProperties: false, properties: { accepted: { type: 'boolean' }, target: text } },
@@ -246,7 +254,7 @@ export function installTeamTools(
       execute: (args, exec) => interactions.delegate(exec, args),
     }), defineTool({
       name: 'correct_member',
-      description: '向当前正在执行分派的直属专业成员发送方向纠正。纠正会直接插入该成员的下一步，不结清当前 task，也不改变账本。只有该成员当前存在开放 task 且团队工作处于活动期时才能纠正；content 写清成员当前哪里偏离了目标以及应该修正到的方向。',
+      description: '向当前正在执行分派的直属专业成员发送方向纠正。纠正会直接插入该成员的下一步，并原样追加到当前开放 task 的纠正记录（不改变余额、不结清 task）。只有该成员当前存在开放 task 且团队工作处于活动期时才能纠正；content 写清成员当前哪里偏离了目标以及应该修正到的方向。',
       parameters: { target: { ...text, enum: specialistRoles, required: true },
         content: { ...text, required: true } },
       output: { schema: accepted, render: (_args, value) => json(value) },
@@ -256,13 +264,13 @@ export function installTeamTools(
       },
     }), defineTool({
       name: 'member_reply',
-      description: '回复指定成员正在等待的问题，答复直接完成该成员的原工具调用。',
+      description: '回复指定成员正在等待的 blocking_question（成员 ask_commander 的阻塞提问）；答复直接完成该成员的原工具调用并结清账本。',
       parameters: { target: { ...text, enum: specialistRoles, required: true }, content: { ...text, required: true } },
       output: { schema: accepted, render: (_args, value) => json(value) },
       execute: (args, exec) => interactions.replyToMember(exec, args),
     }), defineTool({
       name: 'member_stop',
-      description: '停止一个正在执行的直属成员，并结束这次分派。它会取消成员当前 loop、取消等待中的问题并结清该成员的 task/question；其他成员和架构师的 work 不受影响。',
+      description: '停止一个正在执行的直属成员，并结束这次分派。它会取消成员当前 loop、取消等待中的问题并强制结清该成员的 task/blocking_question；其他成员和架构师的 work 不受影响。',
       parameters: {
         target: { ...text, enum: specialistRoles, required: true },
         reason: { ...text, required: true },
@@ -280,7 +288,7 @@ export function installTeamTools(
   if (role !== 'architect' && role !== 'commander') {
     tools.push(defineTool({
       name: 'ask_commander',
-      description: '工作中途遇到需要指挥官决定的问题时发起同步提问，问题正文放在 content，工具等待 member_reply 后返回，原工作继续。进度和阶段信息使用 notify_commander 的 goal/status 发送。',
+      description: '工作中途遇到需要指挥官决定的问题时发起阻塞提问（blocking_question），问题正文放在 question；工具会等待指挥官 member_reply 后返回，原工作继续。进度和阶段信息使用 notify_commander 的 goal/status 发送，它不结清问题。',
       parameters: { question: { ...text, required: true } },
       output: { schema: { type: 'object', additionalProperties: false, properties: { accepted: { type: 'boolean' }, content: text } },
         render: (_args, value) => json(value) },
@@ -343,7 +351,7 @@ export function installTeamTools(
 
   tools.push(defineTool({
     name: 'team_status',
-    description: '读取当前角色和团队账本。activeTask 表示团队活动期，waitingUser 表示架构师已登记等待用户输入。entries 按 node、peer、channel 展示余额：+1 表示 node 收到交互、待处理或待回应；-1 表示 node 已发出交互、等待 peer；0 表示已结清。total 是全团队总和，账本完整时恒为 0。channel 中 work 是架构师与指挥官的工作交接，question 是提问与答复，task 是委派与终结交付，user 是用户与架构师对话。',
+    description: '读取以当前角色为中心的完整个人账本（可随时自愿调用，不要求每轮调用）。personalLedger 文本包含：你的团队净额；你名下所有开放 work/task/blocking_question/async_question 的完整原文、建立时间、任务交付类型、原样纠正记录；谁欠谁、谁在等、由你还是对方用哪个工具正常结清；以及按角色区分的处理指引。已关闭历史不重复展示。entries 保留全团队余额视图用于兼容：+1 表示 node 收到交互、待回应；-1 表示 node 已发出、等待对方；0 表示已结清；total 恒为 0。channel：work（架构师↔指挥官工作交接）、task（指挥官↔成员委派）、blocking_question（成员 ask_commander 阻塞提问）、async_question（架构师↔指挥官消息问答）、user（用户↔架构师，不含团队净额）。普通文本、notify、correct 和本工具都不改变团队余额，也不能代替应答或交付。',
     parameters: {},
     output: { schema: { type: 'object', additionalProperties: true, properties: {} }, render: (_args, value) => json(value) },
     execute: (_args, exec) => interactions.status(exec),

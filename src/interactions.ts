@@ -21,6 +21,7 @@ import {
 } from './architect-terminal.ts'
 import { deliveryOwners, specialistRoles } from './state/schema.ts'
 import type { DeliveryKind, LedgerChannel, LedgerNode, MemberRole, SpecialistRole } from './state/schema.ts'
+import { renderPersonalLedger } from './ledger-view.ts'
 import type { LedgerService } from './state/ledger.ts'
 import type { StateStore } from './state/store.ts'
 import type { TeamService } from './team.ts'
@@ -147,7 +148,8 @@ export class Interactions {
       if (!['work', 'ask', 'reply'].includes(input.kind)) {
         throw new TeamError(`architect cannot send ${input.kind}`, 'ARCH_ROLE_MISMATCH')
       }
-      return this.architectHandoff(team, exec.agent, input.kind as 'work' | 'ask' | 'reply', input.content, exec.signal)
+      await this.architectHandoff(team, exec.agent, input.kind as 'work' | 'ask' | 'reply', input.content, exec.signal)
+      return { accepted: true as const }
     }
     if (team.role !== 'commander') {
       throw new TeamError(`Operation unavailable to ${team.role}`, 'ARCH_ROLE_MISMATCH')
@@ -160,9 +162,22 @@ export class Interactions {
     const from: LedgerNode = 'commander'
     const to: LedgerNode = 'architect'
     const channel = this.handoffChannel(team.rootId, from, to, team.role, input.kind)
+    if (input.kind === 'ask'
+      && this.ledger.balance(team.rootId, 'commander', 'architect', 'async_question') !== 0) {
+      throw new TeamError('当前已有进行中的 async_question，请先等待或完成这次问答后再提问。', 'ARCH_LEDGER_OPEN')
+    }
     await this.sendText(exec.agent, target, `Team ${input.kind}\n\n${input.content}`, exec.signal)
-    await this.ledger.record(team.rootId, from, to, channel)
+    await this.ledger.record(team.rootId, from, to, channel,
+      input.kind === 'ask' ? { body: input.content } : undefined)
     return { accepted: true as const }
+  }
+
+  async askArchitect(exec: ToolRunContext, input: { content: string }): Promise<{ accepted: true }> {
+    return this.handoff(exec, { kind: 'ask', content: input.content })
+  }
+
+  async replyArchitect(exec: ToolRunContext, input: { content: string }): Promise<{ accepted: true }> {
+    return this.handoff(exec, { kind: 'reply', content: input.content })
   }
 
   async notifyArchitect(exec: ToolRunContext, input: TeamNotification): Promise<void> {
@@ -234,6 +249,7 @@ export class Interactions {
       [{ type: 'text', text: `Commander correction\n\n${content}` }],
       { signal: exec.signal },
     )
+    await this.ledger.addCorrection(team.rootId, 'task', 'commander', input.target, 'commander', content)
     return { accepted: true as const }
   }
 
@@ -260,6 +276,7 @@ export class Interactions {
       [{ type: 'text', text: `Architect correction\n\n${content}` }],
       { signal: exec.signal },
     )
+    await this.ledger.addCorrection(team.rootId, 'work', 'architect', 'commander', 'architect', content)
     return { accepted: true as const }
   }
 
@@ -379,7 +396,7 @@ export class Interactions {
       )
     }
     if (this.questions.has(target)
-      || this.ledger.balance(team.rootId, 'commander', input.target, 'question') > 0) {
+      || this.ledger.balance(team.rootId, 'commander', input.target, 'blocking_question') > 0) {
       throw new TeamError(
         `delegate 被拒绝：${input.target} 正在等待 member_reply。请先回答它的问题，再继续当前工作。`,
         'ARCH_QUESTION_OPEN',
@@ -401,7 +418,10 @@ export class Interactions {
       '工作中途需要发送阶段通知时，使用 notify_commander(goal, status) 总结自最近一次 notify_commander 工具结果以来完成的进度和仍存在的问题；发送后继续当前工作。',
       '本次工作完成时使用 report_commander_result，无法完成时使用 report_commander_failure。每次分派只调用一次结果工具，最终结论或收口信息放在 content，前面发送过的 notify_commander 不需要重复。',
     ].join('\n'), exec.signal)
-    await this.ledger.record(team.rootId, 'commander', input.target, 'task')
+    await this.ledger.record(team.rootId, 'commander', input.target, 'task', {
+      body: input.work,
+      delivery: input.delivery,
+    })
     return { accepted: true as const, target: input.target }
   }
 
@@ -460,7 +480,9 @@ export class Interactions {
     exec.signal.addEventListener('abort', abort, { once: true })
     try {
       await this.sendText(exec.agent, commanderId, `Team question\n\n${input.question}`, exec.signal)
-      await this.ledger.record(team.rootId, team.role, 'commander', 'question')
+      await this.ledger.record(team.rootId, team.role, 'commander', 'blocking_question', {
+        body: input.question,
+      })
       return { accepted: true as const, content: await waiter.promise }
     } finally {
       this.questions.delete(exec.agent.id)
@@ -524,7 +546,7 @@ export class Interactions {
         'ARCH_BAD_REFERENCE',
       )
     }
-    await this.ledger.record(team.rootId, 'commander', input.target, 'question')
+    await this.ledger.record(team.rootId, 'commander', input.target, 'blocking_question')
     this.questions.delete(target)
     question.resolve(input.content)
     return { accepted: true as const }
@@ -556,12 +578,16 @@ export class Interactions {
     if (!exec.agent) throw new TeamError('Tool call has no Agent', 'ARCH_BAD_CALL')
     const team = await this.teams.contextOf(exec.agent)
     this.ledger.assertValid(team.rootId)
+    const ledger = this.ledger.read(team.rootId)
+    const activeTask = team.root.activeTask === true
+    const waitingUser = team.root.waitingUser === true
     return {
       role: team.role,
-      activeTask: team.root.activeTask === true,
-      waitingUser: team.root.waitingUser === true,
+      activeTask,
+      waitingUser,
       total: this.ledger.total(team.rootId),
       entries: this.ledger.entries(team.rootId),
+      personalLedger: renderPersonalLedger({ role: team.role, ledger, activeTask, waitingUser }),
     }
   }
 
@@ -746,7 +772,7 @@ export class Interactions {
       activeTask: team.root.activeTask === true,
       taskListActive: activeTaskCount(team.root.taskList ?? ''),
       openWork: this.ledger.balance(team.rootId, 'architect', 'commander', 'work') !== 0,
-      openQuestion: this.ledger.hasCredit(team.rootId, 'architect', 'commander', 'question'),
+      openQuestion: this.ledger.hasCredit(team.rootId, 'architect', 'commander', 'async_question'),
       openTeamInteraction: teamEntries.some(entry => entry.balance !== 0),
       teamSettled: teamEntries.every(entry => entry.balance === 0),
     }
@@ -813,7 +839,7 @@ export class Interactions {
     if (team.root.waitingUser === true && action.kind !== 'waiting_user' && action.kind !== 'reply_user') {
       throw new TeamError('当前正在等待用户回答。请先结束当前 turn，收到真实用户回复后再继续团队交互。', 'ARCH_WAITING_USER')
     }
-    const commanderQuestion = this.ledger.hasCredit(team.rootId, 'architect', 'commander', 'question')
+    const commanderQuestion = this.ledger.hasCredit(team.rootId, 'architect', 'commander', 'async_question')
     if (commanderQuestion
       && action.kind !== 'reply_commander'
       && action.kind !== 'reply_user'
@@ -870,9 +896,14 @@ export class Interactions {
     } else {
       this.assertActive(team)
     }
+    if (kind === 'ask'
+      && this.ledger.balance(team.rootId, from, to, 'async_question') !== 0) {
+      throw new TeamError('当前已有进行中的 async_question，请先等待或完成这次问答后再提问。', 'ARCH_LEDGER_OPEN')
+    }
     const channel = this.handoffChannel(team.rootId, from, to, 'architect', kind)
     await this.sendText(agent, target, `Team ${kind}\n\n${content}`, signal)
-    await this.ledger.record(team.rootId, from, to, channel)
+    await this.ledger.record(team.rootId, from, to, channel,
+      kind === 'reply' ? undefined : { body: content })
     if (kind === 'work') await this.setActiveTask(team.rootId, true)
   }
 
@@ -1024,19 +1055,19 @@ export class Interactions {
     role: 'architect' | 'commander',
     kind: Handoff,
   ): LedgerChannel {
-    if (kind === 'ask') return 'question'
+    if (kind === 'ask') return 'async_question'
     if (kind === 'work') {
       if (role !== 'architect') throw new TeamError(`${role} cannot account ${kind}`, 'ARCH_ROLE_MISMATCH')
       return 'work'
     }
     if (kind === 'reply') {
       if (role === 'commander') {
-        if (this.ledger.balance(rootId, from, to, 'question') <= 0) {
+        if (this.ledger.balance(rootId, from, to, 'async_question') <= 0) {
           throw new TeamError('当前没有需要回复的架构师问题。', 'ARCH_LEDGER_NO_DEBT')
         }
-        return 'question'
+        return 'async_question'
       }
-      if (this.ledger.balance(rootId, from, to, 'question') > 0) return 'question'
+      if (this.ledger.balance(rootId, from, to, 'async_question') > 0) return 'async_question'
       throw new TeamError('当前没有需要回复的指挥官问题。', 'ARCH_LEDGER_NO_DEBT')
     }
     throw new TeamError(`${role} cannot account ${kind}`, 'ARCH_ROLE_MISMATCH')

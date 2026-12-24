@@ -5,6 +5,7 @@ import { memberRoles } from '../state/schema.ts'
 import type { LedgerChannel, LedgerNode } from '../state/schema.ts'
 import type { StateStore } from '../state/store.ts'
 import type { LedgerService } from '../state/ledger.ts'
+import { LegacyLedgerError } from '../state/store.ts'
 
 export const LEDGER_STATE_ROUTE = '/api/dsh-arch-team/state'
 export const TEAM_RESET_ROUTE = '/api/dsh-arch-team/reset'
@@ -38,6 +39,7 @@ interface LedgerSnapshot {
     selection: string
     customPicker: boolean
   } | null
+  recoveryRequired?: boolean
 }
 
 interface ModelSelection {
@@ -107,12 +109,24 @@ async function snapshotOf(
   ledger: LedgerService,
   sessionId: string,
   nativeModelSelection: boolean,
+  allowUnreadableLedger = false,
 ): Promise<LedgerSnapshot> {
   const state = await store.readStored(SessionId(sessionId))
   if (state === null) throw new Error(`Session ${sessionId}: arch-team state is unavailable`)
   const rootId = SessionId(state.rootSessionId)
   const root = state.role === 'architect' ? state : await store.readStored(rootId)
   if (root?.role !== 'architect') throw new Error(`Session ${rootId}: team root is not architect`)
+
+  let ledgerEntries: LedgerSnapshot['entries']
+  let ledgerTotal: number
+  try {
+    ledgerEntries = ledger.entries(rootId)
+    ledgerTotal = ledger.total(rootId)
+  } catch (reason) {
+    if (!allowUnreadableLedger || !(reason instanceof LegacyLedgerError)) throw reason
+    ledgerEntries = []
+    ledgerTotal = 0
+  }
 
   const agents: LedgerSnapshot['agents'] = {
     architect: {
@@ -151,8 +165,8 @@ async function snapshotOf(
     activeTask: root.activeTask === true,
     waitingUser: root.waitingUser === true,
     taskList: root.taskList ?? '',
-    total: ledger.total(rootId),
-    entries: ledger.entries(rootId),
+    total: ledgerTotal,
+    entries: ledgerEntries,
     agents,
     model: commanderState === undefined ? null : {
       commander: commanderState.childId,
@@ -181,10 +195,23 @@ export function watchLedgerState(
         return error('dsh-arch-team/bad-request', 'missing sessionId')
       }
       try {
-        return json({
-          ok: true,
-          value: await snapshotOf(ctx, store, ledger, sessionId, nativeModelSelection),
-        })
+        try {
+          return json({
+            ok: true,
+            value: await snapshotOf(ctx, store, ledger, sessionId, nativeModelSelection),
+          })
+        } catch (reason) {
+          if (reason instanceof LegacyLedgerError) {
+            return json({
+              ok: true,
+              value: {
+                ...await snapshotOf(ctx, store, ledger, sessionId, nativeModelSelection, true),
+                recoveryRequired: true,
+              },
+            })
+          }
+          throw reason
+        }
       } catch (reason) {
         return error('dsh-arch-team/state-unavailable', reason instanceof Error ? reason.message : String(reason))
       }

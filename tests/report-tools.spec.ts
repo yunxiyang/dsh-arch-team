@@ -35,6 +35,12 @@ describe('team report and notification tool boundaries', () => {
     expect(notify.parameters.properties).toHaveProperty('goal')
     expect(notify.parameters.properties).toHaveProperty('status')
     expect(names).toContain('correct_member')
+    expect(names).toContain('ask_architect')
+    expect(names).toContain('reply_architect')
+    expect(names).not.toContain('team_handoff')
+    expect(names).not.toContain('ask_commander')
+    expect(names).not.toContain('reply_commander')
+    expect(names).not.toContain('start_work')
     expect(tools.filter(tool => tool.name.startsWith('report_')).map(tool => tool.name)).toEqual([
       'report_architect_result',
       'report_architect_failure',
@@ -66,8 +72,64 @@ describe('team report and notification tool boundaries', () => {
       expect(names).not.toContain('report_architect_result')
       expect(names).not.toContain('report_architect_failure')
       expect(names).not.toContain('team_handoff')
+      expect(names).not.toContain('ask_architect')
+      expect(names).not.toContain('reply_architect')
       expect(names).not.toContain('delegate')
     }
+  })
+
+  it('exposes only role-appropriate question tools', () => {
+    const architect = toolsFor('architect').map(tool => tool.name)
+    expect(architect).toContain('ask_commander')
+    expect(architect).toContain('reply_commander')
+    expect(architect).not.toContain('ask_architect')
+    expect(architect).not.toContain('reply_architect')
+    expect(architect).not.toContain('member_reply')
+    expect(architect).not.toContain('team_handoff')
+
+    const commander = toolsFor('commander').map(tool => tool.name)
+    expect(commander).toContain('ask_architect')
+    expect(commander).toContain('reply_architect')
+    expect(commander).toContain('member_reply')
+    expect(commander).not.toContain('ask_commander')
+    expect(commander).not.toContain('reply_commander')
+    expect(commander).not.toContain('team_handoff')
+
+    for (const role of ['explorer', 'searcher', 'executor', 'reviewer', 'operator'] as const) {
+      const names = toolsFor(role).map(tool => tool.name)
+      expect(names).toContain('ask_commander')
+      expect(names).not.toContain('reply_commander')
+      expect(names).not.toContain('ask_architect')
+      expect(names).not.toContain('reply_architect')
+      expect(names).not.toContain('member_reply')
+    }
+  })
+
+  it('wires ask_architect and reply_architect as separate commander tools without a kind parameter', async () => {
+    const calls: string[] = []
+    const interactions = {
+      askArchitect: vi.fn(async (_exec: unknown, args: { content: string }) => {
+        calls.push(`ask:${args.content}`)
+        return { accepted: true as const }
+      }),
+      replyArchitect: vi.fn(async (_exec: unknown, args: { content: string }) => {
+        calls.push(`reply:${args.content}`)
+        return { accepted: true as const }
+      }),
+      handoff: vi.fn(),
+    }
+    const tools = toolsFor('commander', undefined, interactions)
+    const ask = tools.find(tool => tool.name === 'ask_architect')!
+    const reply = tools.find(tool => tool.name === 'reply_architect')!
+    expect(ask.parameters.properties).toHaveProperty('content')
+    expect(ask.parameters.properties).not.toHaveProperty('kind')
+    expect(reply.parameters.properties).toHaveProperty('content')
+    expect(reply.parameters.properties).not.toHaveProperty('kind')
+
+    await ask.execute({ content: '问题正文' }, {} as never)
+    await reply.execute({ content: '答复正文' }, {} as never)
+    expect(calls).toEqual(['ask:问题正文', 'reply:答复正文'])
+    expect(interactions.handoff).not.toHaveBeenCalled()
   })
 
   it('gives correction tools only to their sender roles', () => {
@@ -201,8 +263,10 @@ describe('team report and notification tool boundaries', () => {
     expect(prompt).toContain('不需要重复执行执行者已保证通过的单元测试')
     expect(prompt).toContain('在没问题、有实际推进或指挥官明确要求时，按既有授权和约定的 Git 提交流程提交代码')
     expect(prompt).toContain('如果其自身权限不足以直接完成提交，应通过你组织具备权限的角色处理，不能绕过权限约束')
-    expect(prompt).toContain('team_handoff(kind=ask|reply, content) 用于你和架构师之间的提问与回答')
-    expect(prompt).toContain('ask 和 reply 是 team_handoff 的 kind 取值，不是单独的工具')
+    expect(prompt).toContain('ask_architect(content)')
+    expect(prompt).toContain('reply_architect(content)')
+    expect(prompt).toContain('你和架构师之间的消息问答使用两个独立工具')
+    expect(prompt).not.toContain('team_handoff')
     expect(prompt).toContain('它是单向阶段通知，不结清 work，也不用等待架构师回复')
     expect(prompt).toContain('只有 report_architect_result 和 report_architect_failure 这两个最终报告工具的 content 由交付正文和“## 本轮成员分工”组成；需要填写“本轮成员分工”的只有这两个工具')
     expect(prompt).toContain('阶段报告用 notify_architect(goal, status) 发送，它不结清 work，也不需要写“本轮成员分工”')

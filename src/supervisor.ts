@@ -4,11 +4,13 @@ import type {} from '@deepseek-ai/dsh-agent-loop'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { LedgerError, LedgerService } from './state/ledger.ts'
+import { LegacyLedgerError } from './state/store.ts'
 import type { ArchitectSnapshot, TeamService } from './team.ts'
 import { specialistRoles } from './state/schema.ts'
 import type { LedgerChannel, LedgerEntry, LedgerNode } from './state/schema.ts'
 import type { StateStore } from './state/store.ts'
 import { architectWakeAllowed } from './waiting-user.ts'
+import { renderPersonalLedger } from './ledger-view.ts'
 
 type WakeRole = Exclude<LedgerNode, 'user'>
 
@@ -24,14 +26,13 @@ declare module '@deepseek-ai/dsh-llm' {
 }
 
 const wakeRoles: readonly WakeRole[] = ['architect', 'commander', ...specialistRoles]
-const wakeChannels: readonly LedgerChannel[] = ['work', 'question', 'task']
+const wakeChannels: readonly LedgerChannel[] = ['work', 'task', 'blocking_question', 'async_question']
 const noticeOrigin = '这是插件注入的提醒，不是用户的输入。'
-const maxConsecutiveReminders = 20
+const maxConsecutiveReminders = 3
 
 interface ReminderState {
   revision: number
   counts: Map<WakeRole, number>
-  exhausted: Set<WakeRole>
 }
 
 export class Supervisor {
@@ -78,6 +79,9 @@ export class Supervisor {
   async stopSession(sessionId: SessionId): Promise<void> {
     const state = this.store.read(sessionId)
     const rootId = state ? SessionId(state.rootSessionId) : sessionId
+    // Session archival stops the team but must not rewrite or clear a ledger
+    // that the strict read path currently cannot use.
+    this.reminders.delete(rootId)
     await this.markStopped(rootId)
     await this.stopTeam(rootId, true)
   }
@@ -165,25 +169,35 @@ export class Supervisor {
     }))
   }
 
-  private async stopCorruptTeam(rootId: SessionId, error: LedgerError): Promise<void> {
-    const broken = this.ledger.read(rootId)
-    this.ctx.logger.error(`arch-team corrupt ledger snapshot for ${rootId}: ${JSON.stringify(broken)}`)
-    await this.terminateTeam(rootId, () => this.ledger.reset(rootId), [
-      'Supervisor 提醒',
-      '',
-      noticeOrigin,
-      '',
-      '团队账本完整性校验失败，本次团队工作已经终止。',
-      `原因：${error.message}`,
-      '所有运行中的团队 Agent 已经停止，团队账本已经恢复到空白状态，旧任务不会重放。',
-      '',
-      '请基于当前 Session 中已经确认的进度向用户说明：',
-      '- 已经完成或确认的内容；',
-      '- 尚未完成或无法确认的部分；',
-      '- 本次团队工作已经停止。',
-      '',
-      '然后询问用户下一步要做什么。',
-    ].join('\n'), 'Team ledger integrity failure')
+  private async stopCorruptTeam(rootId: SessionId, error: Error): Promise<void> {
+    let snapshot: unknown = null
+    try {
+      snapshot = this.ledger.read(rootId)
+    } catch (readError: unknown) {
+      snapshot = { unavailable: String(readError) }
+    }
+    this.ctx.logger.error(`arch-team corrupt ledger snapshot for ${rootId}: ${JSON.stringify(snapshot)}`)
+    this.reminders.delete(rootId)
+    try {
+      await this.terminateTeam(rootId, () => this.ledger.reset(rootId), [
+        'Supervisor 提醒',
+        '',
+        noticeOrigin,
+        '',
+        '团队账本完整性校验失败，本次团队工作已经终止。',
+        `原因：${error.message}`,
+        '所有运行中的团队 Agent 已经停止，团队账本已经恢复到空白状态，旧任务不会重放。',
+        '',
+        '请基于当前 Session 中已经确认的进度向用户说明：',
+        '- 已经完成或确认的内容；',
+        '- 尚未完成或无法确认的部分；',
+        '- 本次团队工作已经停止。',
+        '',
+        '然后询问用户下一步要做什么。',
+      ].join('\n'), 'Team ledger integrity failure')
+    } catch (cleanupError: unknown) {
+      this.ctx.logger.error(`arch-team corrupt team ${rootId}: ledger cleanup failed: ${String(cleanupError)}`)
+    }
   }
 
   private async stopRuntimeFailedTeam(
@@ -209,7 +223,7 @@ export class Supervisor {
     this.ctx.logger.error(`arch-team reminder limit snapshot for ${role} in ${rootId}: ${JSON.stringify(ledger)}`)
     await this.terminateTeam(rootId, () => this.ledger.settleTeam(rootId), [
       '这是插件注入的提醒，不是用户的输入。',
-      `节点 ${role} 的连续提醒已经达到 ${maxConsecutiveReminders} 次，团队账本没有变化，本次团队工作已经停止。`,
+      `节点 ${role} 的连续提醒已经达到 ${maxConsecutiveReminders} 次，团队账本余额仍没有变化，本次团队工作已经停止。`,
       '团队交互已经结清，本次不会自动重试，旧任务不会重放。',
       '',
       '请基于当前 Session 中已经确认的进度向用户说明，并询问用户下一步要做什么。',
@@ -291,6 +305,10 @@ export class Supervisor {
         this.ledger.assertValid(rootId)
         await this.inspectTeam(rootId, state)
       } catch (error: unknown) {
+        if (error instanceof LegacyLedgerError) {
+          this.ctx.logger.error(`arch-team supervisor skipped legacy ledger ${id}: ${error.message}`)
+          continue
+        }
         if (error instanceof LedgerError) {
           this.ctx.logger.error(`arch-team supervisor stopped for invalid team ledger ${id}: ${error.message}`)
           await this.stopCorruptTeam(SessionId(id), error)
@@ -354,16 +372,19 @@ export class Supervisor {
     if (state?.role !== 'architect' || state.activeTask !== true || state.team.state !== 'ready') return
     if (this.ctx.workspaceRegistry.archivedSessionIds.includes(rootId)) return
     this.ledger.assertValid(rootId)
-    const revision = this.ledger.read(rootId)?.revision ?? 0
+    const revision = this.ledger.read(rootId)?.balanceRevision ?? 0
     const current = this.credits(rootId, role)
     if (current.length === 0) return
-    const reminder = this.reminders.get(rootId)
-    if (reminder?.revision === revision && reminder.exhausted.has(role)) return
-    const text = this.notice(current)
+    const prior = this.reminderCount(rootId, role, revision)
     if (role === 'architect') {
       if (!architectWakeAllowed(state)) return
       if (root.status !== 'idle') return
       if (root.inbox.nextTurn.length > 0 || root.inbox.nextStep.length > 0) return
+      if (prior >= maxConsecutiveReminders) {
+        await this.stopReminderExhaustedTeam(rootId, role)
+        return
+      }
+      const text = this.notice(rootId, role, prior + 1)
       root.steer(createUserMessage({
         content: [{ type: 'text', text }],
         source: {
@@ -373,11 +394,8 @@ export class Supervisor {
           rootSessionId: rootId,
         },
       }))
-      const exhausted = this.recordReminder(rootId, role, revision)
+      this.recordReminder(rootId, role, revision)
       this.ctx.logger.info(`arch-team supervisor woke architect ${root.id} for team ${rootId}`)
-      if (exhausted && (this.ledger.read(rootId)?.revision ?? 0) === revision) {
-        await this.stopReminderExhaustedTeam(rootId, role)
-      }
       return
     }
     const member = state.team.members[role]
@@ -389,6 +407,11 @@ export class Supervisor {
       if (agent.status !== 'idle') return
       if (agent.inbox.nextTurn.length > 0 || agent.inbox.nextStep.length > 0) return
     }
+    if (prior >= maxConsecutiveReminders) {
+      await this.stopReminderExhaustedTeam(rootId, role)
+      return
+    }
+    const text = this.notice(rootId, role, prior + 1)
     let messageId: string
     try {
       messageId = await this.ctx.subagents.sendMessage(root, sessionId, [{ type: 'text', text }], {
@@ -399,36 +422,40 @@ export class Supervisor {
       await this.stopRuntimeFailedTeam(rootId, role, sessionId, error)
       return
     }
-    const exhausted = this.recordReminder(rootId, role, revision)
+    this.recordReminder(rootId, role, revision)
     this.ctx.logger.info(`arch-team supervisor restored and woke ${role} ${sessionId} for team ${rootId}: ${messageId}`)
-    if (exhausted && (this.ledger.read(rootId)?.revision ?? 0) === revision) {
-      await this.stopReminderExhaustedTeam(rootId, role)
-    }
   }
 
   private observeLedger(rootId: SessionId): void {
-    const revision = this.ledger.read(rootId)?.revision ?? 0
+    const revision = this.ledger.read(rootId)?.balanceRevision ?? 0
     const current = this.reminders.get(rootId)
     if (current?.revision === revision) return
     this.reminders.delete(rootId)
   }
 
-  private recordReminder(rootId: SessionId, role: WakeRole, revision: number): boolean {
-    if ((this.ledger.read(rootId)?.revision ?? 0) !== revision) return false
+  private reminderCount(rootId: SessionId, role: WakeRole, revision: number): number {
+    if ((this.ledger.read(rootId)?.balanceRevision ?? 0) !== revision) return 0
+    const current = this.reminders.get(rootId)
+    if (current?.revision !== revision) return 0
+    return current.counts.get(role) ?? 0
+  }
+
+  private recordReminder(rootId: SessionId, role: WakeRole, revision: number): number {
+    if ((this.ledger.read(rootId)?.balanceRevision ?? 0) !== revision) return 0
     let state = this.reminders.get(rootId)
     if (state?.revision !== revision) {
-      state = { revision, counts: new Map(), exhausted: new Set() }
+      state = { revision, counts: new Map() }
       this.reminders.set(rootId, state)
     }
     const count = (state.counts.get(role) ?? 0) + 1
     state.counts.set(role, count)
-    if (count < maxConsecutiveReminders || state.exhausted.has(role)) return false
-    state.exhausted.add(role)
-    this.ctx.logger.error(
-      `arch-team supervisor reminder limit reached for ${role} in ${rootId}: `
-      + `${count} consecutive reminders without a ledger revision change`,
-    )
-    return true
+    if (count === maxConsecutiveReminders) {
+      this.ctx.logger.error(
+        `arch-team supervisor reminder limit reached for ${role} in ${rootId}: `
+        + `${count} consecutive reminders without a ledger balance revision change`,
+      )
+    }
+    return count
   }
 
   private hasRuntimeOwner(agent: Agent, root: Agent): boolean {
@@ -439,24 +466,30 @@ export class Supervisor {
     }
   }
 
-  private notice(credits: readonly LedgerEntry[]): string {
+  private notice(rootId: SessionId, role: WakeRole, attempt: number): string {
+    const state = this.store.read(rootId)
+    const ledger = this.ledger.read(rootId)
+    const activeTask = state?.role === 'architect' && state.activeTask === true
+    const waitingUser = state?.role === 'architect' && state.waitingUser === true
     return [
       'Supervisor 提醒',
       '',
       noticeOrigin,
       '',
-      '你当前已停止运行，但账本中仍有属于你的欠账：',
+      this.reminderTone(attempt),
       '',
-      ...credits.map(entry => `- peer=${entry.peer} channel=${entry.channel} balance=+${entry.balance}`),
-      '',
-      '欠账来源：',
-      '这些是你收到但尚未产生反向回应的团队交互。对应的反向交互成功记录后，欠账才会关闭。',
-      '',
-      '关闭方式：',
-      '通过对应的团队交互完成回应。成功、失败或阻塞都属于有效回应；没有更多业务内容时，允许空内容。',
-      '',
-      '只输出普通 assistant 文本不会产生团队交互，也不会关闭欠账。',
+      renderPersonalLedger({ role, ledger, activeTask, waitingUser }),
     ].join('\n')
+  }
+
+  private reminderTone(attempt: number): string {
+    if (attempt <= 1) {
+      return '第 1/3 次提醒：请核对下方个人账本中的开放交互，检查是否遗漏了应执行的工具、是否尚未完成应答；按账本与工具结果继续处理。'
+    }
+    if (attempt === 2) {
+      return '第 2/3 次提醒：与上次提醒相比，账本余额没有变化，说明上次提醒后未产生有效结清。可能遗漏了操作、用错了工具，或调用被拒绝。请检查最近工具结果，不要重复无效动作，按个人账本选择正确的结清工具。'
+    }
+    return '第 3/3 次提醒（最后一次）：账本余额仍无变化。请停下来仔细思考，不要急于做决定；重新梳理谁在等谁、问题与任务的依赖关系、以及你的工具调用是否真正成功。如果下一次仍满足唤醒条件，Supervisor 将停止整个团队。'
   }
 
   private hasTeamCredits(rootId: SessionId): boolean {

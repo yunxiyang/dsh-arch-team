@@ -131,24 +131,30 @@ waiting_user
 指挥官使用：
 
 ```text
-team_handoff(kind=ask | reply)
+ask_architect
+reply_architect
 notify_architect
 correct_member
+member_reply
+member_stop
+delegate
 report_architect_result
 report_architect_failure
 ```
+
+`ask_architect(content)` 向架构师发起一笔 `async_question`（发送并记账后立即返回，不挂起、不结束当前 turn）；架构师用 `reply_commander` 回答并结清。`reply_architect(content)` 回答架构师用 `ask_commander` 发来的 `async_question` 并结清。二者是独立工具，没有 `team_handoff(kind=...)` 这种模型工具；`ask_architect`/`reply_architect` 只注册给指挥官。
 
 `notify_architect` 可多次发送阶段通知（goal/status 非空），不改变账本。`report_architect_result` / `report_architect_failure` 每次 `work` 只调用一次，结清 architect↔commander 的 `work`；调用前所有 commander↔member `task` 必须已经结清。
 
 每个 `arch-team-*` role preset 都在自己的隔离作用域中挂载标准上下文生命周期：`compaction-basic`、`command-compact` 和 `tool-result-pruner`。模型路由继续继承架构师当前请求，不在角色 preset 中复制模型、`contextWindow` 或 `maxTokens`。
 
-`correct_commander(content)` 由架构师向正在工作的指挥官发送方向纠正，直接插入指挥官下一步（steer），不结清 `work`、不改变账本；只在活动团队工作且 architect↔commander 的 `work` 仍开放时可用（`activeTask=true` 且 `balance(architect→commander, work)≠0`），团队任务结束后拒绝纠正。
+`correct_commander(content)` 由架构师向正在工作的指挥官发送方向纠正，直接插入指挥官下一步（steer）；不结清 `work`、不改变余额，但会把纠正原文原样追加到当前开放 `work` 的纠正记录（不改变 `balanceRevision`）；只在活动团队工作且 architect↔commander 的 `work` 仍开放时可用（`activeTask=true` 且 `balance(architect→commander, work)≠0`），团队任务结束后拒绝纠正。
 
 上下文检查点（指挥官 12K、其余受检查角色 24K，状态按 session 持久化到 storage）：`commander` 与五个专业成员（不含 architect）各自跨 turn 持续累计上下文锚点、每 step 观察；`commander` 增长达到 12,000 tokens、其他角色达到 24,000 tokens 后全局 `tools.guard` 阻止除其阶段通知工具（`notify_architect` / `notify_commander`）外的其它工具，并记录被挡的原始工具调用（名称与解析后的参数）。对应阶段通知成功后重置 anchor（检查点后的首次观察重锚），程序按原顺序、用原参数把被挡调用交给宿主 `ctx.tools.execute` 的真实工具管道自动执行（不写工具调用/结果日志，不伪造 assistant/tool 配对；结果与错误通过本次 notify 工具结果的 `replayed` 字段反馈给模型）；模型无需再次调用被挡工具。重放使用新的内部 callId，仅对本次已认领的重放调用跳过本插件自己的 checkpoint guard，仍经过宿主策略、其它 guard、Agent 工具可见性/权限（`tools.restrict`、动态 `AgentToolRegistry`）、参数校验与工具实现；通知失败不会启动重放，待执行调用保留。重放按顺序逐条执行，单条报错不影响后续；已取消的调用不执行且返回错误；`concludesTurn` 与 `additionalContexts` 经外层 notify 执行透传。同一通知的并发/重复执行只会认领并重放一次，跨进程或中断后不盲重放（未执行项随中断结束）。每次成功 `compaction/end`（无 error）后，在首个实际模型请求前注入一对假的阶段通知调用与结果，参数和结果都写“压缩成功”；失败压缩不重置、不注入，创建和恢复会话时不注入。
 
 通知路由：成员 `notify_commander` 用 steer 送到指挥官下一 step；架构师只有当前活动轮明确由用户输入发起（`source=user`）时，`notify_architect` 才用 `next-turn` 排队，等该轮结束后下一轮通过 followup 一起注入；通知轮、其它来源轮以及无活动 loop/空闲时都用 `steer` 插入 `next-step` 并唤醒（空闲时由 host 的 steer 直接开始新 turn）。连续尾部同源通知合并为一条批次消息并保持顺序、结构化 `notifications` 数组；架构师 `waiting_user` 时不唤醒（`send(next-step,false)` 暂存并合并），真实用户回复后以 `arch-team-notify` 专属来源 deferred 注入（不视为用户输入、不丢弃）。
 
-架构师发起新的 `work` 前，当前不能已经有开放的 architect↔commander `work`；`activeTask` 仍为 true 表示团队会话仍活动，不阻止开始下一项 `work`。指挥官向专业成员 `delegate` 前，目标成员不能有开放 `task`，也不能有等待回答的 `question`；否则必须先用 `report_commander_result` / `report_commander_failure` 或 `member_reply` 收口。
+架构师发起新的 `work` 前，当前不能已经有开放的 architect↔commander `work`；`activeTask` 仍为 true 表示团队会话仍活动，不阻止开始下一项 `work`。指挥官向专业成员 `delegate` 前，目标成员不能有开放 `task`，也不能有等待回答的 `blocking_question`；否则必须先用 `report_commander_result` / `report_commander_failure` 或 `member_reply` 收口。`async_question` 在 architect↔commander 之间同一时刻只允许一笔未结清（任一方向）；提问前必须等待或完成已有问答。
 
 `delegate` 的交付类型与成员固定对应：
 
@@ -173,9 +179,9 @@ member_stop
 member_reply
 ```
 
-`correct_member(target, content)` 只在目标成员当前存在开放 `task`、未在停止中且团队工作处于活动期时可用。它按账本开放 task 校验后把纠正作为 steer 消息送到成员下一步，不产生新的 `task`，不改变账本。成员正在等待 `member_reply` 时先回答它的问题，需要补充的信息可以直接写进 `member_reply` 的 content。
+`correct_member(target, content)` 只在目标成员当前存在开放 `task`、未在停止中且团队工作处于活动期时可用。它按账本开放 task 校验后把纠正作为 steer 消息送到成员下一步；不产生新的 `task`、不改变余额，并把纠正原文原样追加到该 open task 的纠正记录（不改变 `balanceRevision`）。成员正在等待 `member_reply` 时先回答它的问题，需要补充的信息可以直接写进 `member_reply` 的 content。
 
-`member_stop` 是指挥官对单个直属成员的打断，不是新的业务消息类型。成员当前分派过期或方向错误时，指挥官通过它取消成员 loop、取消等待中的问题，并结清 commander↔member 的 `task/question`；其他成员和架构师的 `work` 不受影响。停止不启动新 turn，也不要求成员补交报告。
+`member_stop` 是指挥官对单个直属成员的打断，不是新的业务消息类型。成员当前分派过期或方向错误时，指挥官通过它取消成员 loop、取消等待中的问题，并结清 commander↔member 的 `task`/`blocking_question`；对应互动记录一并移除；其他成员和架构师的 `work`、其他 `async_question` 不受影响。停止不启动新 turn，也不要求成员补交报告。
 
 专业成员到指挥官：
 
@@ -192,14 +198,25 @@ report_commander_failure
 member_reply
 ```
 
-### 4.3 同步问答
+### 4.3 问答
+
+阻塞问答 `blocking_question`：
 
 ```text
 成员 ask_commander
-→ 原工具调用等待
+→ 原工具调用等待（账本记 blocking_question，成员 -1 / 指挥官 +1）
 → 指挥官 member_reply
-→ 原工具调用恢复
+→ 原工具调用恢复，账本关闭
 ```
+
+消息问答 `async_question`（architect↔commander，不挂起工具调用）：
+
+```text
+架构师 ask_commander → 账本 architect -1 / commander +1 → 指挥官 reply_architect 关闭
+指挥官 ask_architect → 账本 commander -1 / architect +1 → 架构师 reply_commander 关闭
+```
+
+成员 `ask_commander` 的原始问题、指挥官 `ask_architect`/`reply_architect`、架构师 `ask_commander`/`reply_commander` 的原文都保存在对应开放互动的账本记录中；回复正文通过成员原工具调用结果或 agent-message 投递，不另存为 open 记录。重启后 `blocking_question` 的内存 waiter 不会恢复；`member_reply` 只按内存待答问题成功，不会把账本原文当作恢复 Promise；`async_question` 只依赖账本，可在重启后由对应 `reply_*` 工具关闭。
 
 ### 4.4 成员阶段通知与回报
 
@@ -231,40 +248,56 @@ member_reply
 
 ### 5.1 存储
 
-账本保存在 `arch_team` storage domain 的独立 `ledgers` 表中。
-
-键是架构师根 Session ID。
-
-账本记录：
+账本保存在 `arch_team` storage domain 的独立 `ledgers` 表中，键是架构师根 Session ID。账本记录：
 
 ```text
 {
   schemaVersion,
   revision,
+  balanceRevision,
   rootSessionId,
-  entries[]
+  entries[],
+  interactions[]
 }
 ```
 
-分格：
+`entries` 分格为 `{node, peer, channel, balance}`；`interactions` 保存当前未结清的团队交互原文，每笔为：
 
 ```text
 {
-  node,
-  peer,
-  channel,
-  balance
+  channel, from, to,
+  body,                  // 非空字符串，完整原文
+  delivery,              // 仅 task：document/research/code/review/operations；其他为 null
+  createdAt,             // epoch ms，必填
+  corrections[]          // {at, by, content}，原样追加，不改变余额
 }
 ```
+
+账本为单一严格格式：`balanceRevision`、`interactions`、`createdAt`、`body` 均必填；每个非零团队余额必须对应一笔方向一致、路由合法、余额成对且绝对值为 1 的开放交互；`task` 必须有匹配 `delivery` 的交付类型。读取或写入遇到缺字段、正文缺失、不一致或未知字段的新格式记录会明确报错，不自动补正文、补记录或猜测迁移。
+
+`revision` 在每次账本写入（包括追加纠正）时递增；`balanceRevision` 只在建立/结清/结清团队/重置等改变余额的路径递增。Supervisor 的“余额是否有进展”只看 `balanceRevision`，因此追加纠正不会重置提醒计数。
+
+### 5.1.1 存储边界与旧账
+
+`ledgers` 表在 storage-domain 打开时使用最小宽读记录，仅保留原始记录，避免旧 `question` 或旧布局导致整个 domain（以及无关 Session）被拒绝；真正的严格校验在 StateStore 账本访问边界执行。
+
+- 无账本记录：按正常方式新建。
+- 能确定为旧结构（`question` 通道，或缺少 `interactions`/`balanceRevision` 的旧布局）且逐条所有余额均为 0（不是仅总和为 0）：直接当作新空账处理，不转换旧 entries，不写回旧字段。
+- 旧结构有任一非零余额：抛 `LegacyLedgerError` 并提示需要显式强制恢复；普通读取、写入、Supervisor 巡检、归档停止都不会自动覆盖、清空或迁移它。
+- 缺少字段或内容不一致的新格式账本：按损坏的新账本报错，不当作旧账迁移；损坏的新账不会被自动当作旧账迁移或清空，需显式强制恢复。
+- 显式强制恢复是唯一可以重置旧/不可读账本的路径，直接替换为新空账（`revision=1, balanceRevision=1, entries=[], interactions=[]`）；状态接口遇到可恢复的旧账会返回 `recoveryRequired: true`，恢复入口保持可见；损坏的新账仍可按显式恢复处理。
 
 ### 5.2 通道
 
 ```text
-work      架构师 ↔ 指挥官
-question  提问与答复
-task      指挥官 ↔ 专业成员
-user      用户 ↔ 架构师
+work             架构师 ↔ 指挥官（start_work / report_architect_*）
+task             指挥官 ↔ 专业成员（delegate / report_commander_*）
+blocking_question 专业成员 ↔ 指挥官（成员 ask_commander / 指挥官 member_reply；成员调用挂起）
+async_question   架构师 ↔ 指挥官（ask_commander / reply_commander 与 ask_architect / reply_architect；消息问答）
+user             用户 ↔ 架构师（不计入团队净额、不触发 Supervisor 唤醒；不保存正文）
 ```
+
+`team_handoff` 不是 channel，也不再是模型工具；指挥官的提问/回答使用 `ask_architect`/`reply_architect`。`notify_architect`、`notify_commander`、`correct_commander`、`correct_member`、`team_status`、任务清单、`run_checks` 均不改变团队余额；`correct_*` 只追加纠正记录和 `revision`。`user` 由架构师 turn 收尾 `recordUserReply` 关闭（任一终止工具或纯文本回复）。
 
 ### 5.3 方向
 
@@ -274,20 +307,9 @@ user      用户 ↔ 架构师
  0：账平
 ```
 
-### 5.4 记账
+一次有效发送成功后记录一对：`from 对 to：-1`，`to 对 from：+1`。反向交互成功后同一分格自然回到 0。调用失败不记账。
 
-一次有效发送成功后记录一对：
-
-```text
-from 对 to：-1
-to 对 from：+1
-```
-
-记账发生在调用成功之后。调用失败不记账。
-
-反向交互成功后，同一分格自然回到 0。
-
-### 5.5 守恒
+### 5.4 守恒与单笔开放
 
 任意团队账本必须满足：
 
@@ -296,17 +318,15 @@ balance[A][B][channel] + balance[B][A][channel] = 0
 全节点总和 = 0
 ```
 
-不满足即账本完整性故障。
+`work`、`task`、`blocking_question`、`async_question` 中，每个分格余额绝对值不能超过 1；`async_question` 同一对端同一时刻不能双向同时开放。`user` 不纳入单笔开放限制，可多笔累积。Supervisor 巡检前先校验守恒和分格基数；违反任一条按账本完整性故障处理。
 
-团队通道 `work`、`question`、`task` 中，每个分格的余额绝对值不能超过 1。每个节点对同一对端、同一通道最多有一笔开放交互；`user` 通道不纳入这条限制。
+### 5.5 个人账本与提醒
 
-Supervisor 巡检前先校验守恒和分格基数。违反任一条都按账本完整性故障处理。
+`team_status` 保留 `role`/`activeTask`/`waitingUser`/`total`/`entries` 兼容字段，并新增 `personalLedger`：以当前角色为中心的完整文本账本，列出其名下所有开放 `work`/`task`/`blocking_question`/`async_question`（含完整原文、建立时间、任务交付类型、纠正记录、双方方向、团队净额、谁在等、由谁用哪个工具正常结清），以及 `user` 余额和角色化处理指引；不展示已关闭历史，不展示无关成员的完整内容。渲染由共享的 `renderPersonalLedger` 完成；Supervisor 提醒直接嵌入同一份文本，无需再查 `team_status`。
 
 ### 5.6 用户通道
 
-用户消息形成 `user → architect`，架构师输出形成反向交互。
-
-Supervisor 不扫描 `user` 通道，也不因为用户节点余额唤醒架构师。
+用户消息形成 `user → architect`；架构师 turn 收尾形成 `architect → user`。`user` 不保存正文、不纳入团队净额、不参与 Supervisor 唤醒；`settleTeam` 只清团队通道，`reset` 清包括 `user` 在内的全部余额。
 
 ## 6. 工作状态
 
@@ -334,7 +354,7 @@ taskList: string
 
 ```text
 要求 activeTask = true
-要求 work / question / task 已经结清
+要求 work / task / blocking_question / async_question 已经结清
 设置 activeTask = false
 设置 waitingUser = false
 ```
@@ -353,7 +373,7 @@ taskList: string
 取消正在运行的指挥官和专业成员
 设置 activeTask = false
 设置 waitingUser = false
-结清 work / question / task
+结清 work / task / blocking_question / async_question
 保留 user
 停止 Supervisor 后续巡检
 ```
@@ -403,8 +423,9 @@ activeTask = true
 
 ```text
 work
-question
 task
+blocking_question
+async_question
 ```
 
 另外检查架构师是否处于非法静默：
@@ -434,41 +455,35 @@ waitingUser = false
 → 不干预
 ```
 
-指挥官同时连接架构师和专业成员，因此按 `work/question/task` 的节点净余额判断：净余额为正才唤醒；正向 `work` 可以由已经流向成员的负向 `task` 抵消。其他节点仍按正数交互项判断。
+指挥官同时连接架构师和专业成员，因此按 `work/task/blocking_question/async_question` 的节点净余额判断：净余额为正才唤醒；正向 `work` 可以由已经流向成员的负向 `task` 抵消，多个问答的 +1 也参与净额；净额为 0 时不因“还有开放 question”而唤醒。其他节点仍按正数交互项判断。
 
-同一节点同一时刻只允许一次已经进入 inbox 的唤醒。节点再次 idle 后，如果余额仍未清除，继续唤醒。
+同一节点同一时刻只允许一次已经进入 inbox 的唤醒。节点再次 idle 后，如果余额仍未清除，继续唤醒。无效巡检（节点 running、inbox 非空等）不发送提醒，也不增加计数。
 
-Supervisor 按“团队根 + 节点”记录当前账本 revision 下的连续成功提醒次数。提醒成功进入目标 inbox 后计数；账本 revision 一旦变化，全部计数清零。同一节点连续成功提醒达到 20 次且账本没有变化时，判定为 Supervisor 无法推动当前交互，终止当前一代团队工作。
+Supervisor 按“团队根 + 节点”记录当前 `balanceRevision` 下的连续成功提醒次数。提醒成功进入目标 inbox 后计数；只有 `balanceRevision` 变化（余额建立/结清、团队结清、重置）才清零，追加纠正或仅 `revision` 变化不清零。每角色最多 3 次提醒：第 1 次正常查漏，第 2 次指出余额无变化、可能遗漏/用错/调用被拒绝，第 3 次为最后一次并要求停下来重梳依赖与工具结果；第 3 次之后若下一次仍满足唤醒条件，不再发送第 4 条提醒，直接判定 Supervisor 无法推动当前交互并终止当前一代团队工作。
 
 ### 8.5 提醒内容
 
-Supervisor 提醒只说明：
-
-- 提醒由插件注入，不是用户的输入；
-- 该节点有欠账；
-- 欠账对端和通道；
-- 欠账来源；
-- 如何通过正常团队交互关闭；
-- 普通 assistant 文本不会关闭欠账。
-
-提醒本身不创建团队交互，也不修改账本。
+Supervisor 提醒先给出递进语气（第 1/2/3 次），再直接附上与 `team_status.personalLedger` 相同的完整个人账本（共享 `renderPersonalLedger`）：正负方向、团队净额、开放团队交互的完整原文与纠正、谁欠谁、谁在等、由谁用哪个工具正常结清、角色化处理指引。提醒本身不创建团队交互，也不修改账本；只有对应工具成功并记账才关闭欠账。普通 assistant 文本、notify、correct、team_status 均不改变团队余额。
 
 ### 8.6 账本完整性故障
 
 每次巡检先校验整个账本。
 
-守恒、成对或分格基数校验失败时：
+- 旧结构且有非零余额的记录：只记录 error 并跳过该团队，不清理、不清零、不称其为坏账。
+- 守恒、成对、分格基数或严格交互一致性校验失败：按账本完整性故障处理。
+
+完整性故障时：
 
 - `activeTask = false`；
 - 取消运行中的所有团队 Agent，包括架构师；
 - 清空等待中的同步提问；
 - 记录坏账快照；
-- 将账本所有 entries 的余额归零，保留账本记录；
+- 清空账本（显式 reset 为新空账）；
 - 停止普通巡检；
 - 恢复架构师根并注入完整性失败提醒；
 - 不重放旧任务。
 
-恢复提示要求架构师基于当前 Session 中已经确认的进度向用户说明，并询问用户下一步。
+恢复提示要求架构师基于当前 Session 中已经确认的进度向用户说明，并询问用户下一步。归档停止会话时只停止团队，不重写或清空当前不可读的账本。
 
 ### 8.7 成员运行时恢复故障
 
@@ -479,7 +494,7 @@ Supervisor 提醒只说明：
 - `activeTask = false`；
 - 取消目标 Agent 和其余团队 Agent；
 - 清空等待中的同步提问；
-- 结清 `work/question/task`，保留 `user`；
+- 结清 `work/task/blocking_question/async_question`，保留 `user`；
 - 向架构师注入一次运行时恢复失败提醒；
 - 不自动重试，不重放旧任务；
 - 是否重新开始任务由用户决定。
@@ -510,7 +525,7 @@ Supervisor 提醒只说明：
 - 取消运行中的全部团队 Agent；
 - 清空等待中的同步提问；
 - 清除成员停止状态和 Supervisor 提醒计数；
-- 将全部账本 entries 归零；
+- 将账本重置为空白新账（含 `revision=1`、`balanceRevision=1`、空 `entries`、空 `interactions`）；
 - 将 `activeTask` 和 `waitingUser` 设为 `false`；
 - 保留成员目录和 Session 历史。
 
@@ -524,23 +539,24 @@ Supervisor 提醒只说明：
 
 ## 10. 持久化
 
-`arch_team` domain 当前有一个 global 值和两张表：
+`arch_team` domain 当前有一个 global 值和三张表：
 
 ```text
 global: role prompt overrides
 sessions
 ledgers
+checkpoints
 ```
 
 global 保存七类角色的全局系统提示词覆盖值。
 
-`sessions` 保存角色、根、成员目录和架构师 `activeTask`。
+`sessions` 保存角色、根、成员目录和架构师 `activeTask`、`waitingUser`、任务清单。
 
-还保存架构师的 `waitingUser` 标记。
+`ledgers` 保存团队账本（含余额、`balanceRevision`、开放交互原文/纠正）；storage-domain 打开时宽读保留原始记录，StateStore 按严格格式解释。
 
-`ledgers` 保存团队账本。
+`checkpoints` 保存各检查点角色的上下文锚点与待重放调用。
 
-两类记录都有独立 revision。
+`sessions` 与 `ledgers` 各有独立 revision；账本额外的 `balanceRevision` 只跟踪余额进展。
 
 ## 11. 当前不提供
 

@@ -115,6 +115,7 @@ function fixture(input: {
     record: vi.fn(async () => {
       throw new Error('notification/correction must not change the ledger')
     }),
+    addCorrection: vi.fn(async () => undefined),
   }
   const ctx = {
     on: vi.fn(() => () => undefined),

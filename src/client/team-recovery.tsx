@@ -38,7 +38,12 @@ function useTeamSession(sessionId: string | undefined, enabled: boolean): boolea
       signal: controller.signal,
     }).then(async response => {
       const body: unknown = await response.json()
-      if (!disposed) setAvailable(response.ok && recordOf(body)?.ok === true)
+      if (!disposed) {
+        const value = recordOf(recordOf(body)?.value)
+        setAvailable(response.ok && recordOf(body)?.ok === true
+          && (recordOf(body)?.recoveryRequired === true || value?.recoveryRequired === true
+            || value?.role !== undefined))
+      }
     }).catch(error => {
       if (!disposed && !(error instanceof DOMException && error.name === 'AbortError')) setAvailable(false)
     })
