@@ -1,3 +1,4 @@
+import { performance } from 'node:perf_hooks'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { defineTool } from '@deepseek-ai/dsh-tools'
@@ -16,8 +17,38 @@ import type {} from '@deepseek-ai/dsh-session-query'
 import { ArchitectMemoryStore, defaultDatabasePath, type ResolvedMemoryRef } from './compaction/store.ts'
 import { memoryExtractionPrompt, parseMemoryExtraction, type MemoryExtractionSegment } from './compaction/prompts.ts'
 import { projectedModelSelection } from './host/ledger-state.ts'
+import {
+  appendRecallLog,
+  type RecallFailureCode,
+  type RecallFailureStage,
+  type RecallLogFailure,
+  type RecallLogOptions,
+  type RecallLogRecord,
+  type RecallLogResult,
+} from './recall-log.ts'
 
 export const MEMORY_RECALL_MAX_TOKENS = 12 * 1024
+
+interface RecallDiagnostics {
+  stage: RecallFailureStage
+  code?: RecallFailureCode | undefined
+}
+
+function beginStage(diagnostics: RecallDiagnostics | undefined, stage: RecallFailureStage): void {
+  if (diagnostics === undefined) return
+  diagnostics.stage = stage
+  diagnostics.code = undefined
+}
+
+function markFailure(
+  diagnostics: RecallDiagnostics | undefined,
+  stage: RecallFailureStage,
+  code: RecallFailureCode,
+): void {
+  if (diagnostics === undefined) return
+  diagnostics.stage = stage
+  diagnostics.code = code
+}
 export interface MemoryRecallInput { readonly question: string; readonly memories: readonly MemoryRecallItem[] }
 
 export interface MemoryRecallItem { readonly ref: string; readonly content: string }
@@ -47,12 +78,18 @@ export interface MemoryRecallResult {
 }
 
 function estimateTokens(text: string): number { return Math.ceil(text.length / 2) }
-function assertFinish(assembler: BlockAssembler): void {
+function assertFinish(assembler: BlockAssembler, diagnostics?: RecallDiagnostics): void {
   const finish = assembler.finish
-  if (finish.kind === 'error' || finish.kind === 'aborted') throw LlmError.fromFailure(finish.failure)
-  if (finish.kind === 'max-tokens') throw new Error('memory extraction output reached max tokens')
+  if (finish.kind === 'error' || finish.kind === 'aborted') {
+    markFailure(diagnostics, 'extract', 'extraction_failed')
+    throw LlmError.fromFailure(finish.failure)
+  }
+  if (finish.kind === 'max-tokens') {
+    markFailure(diagnostics, 'extract', 'extraction_max_tokens')
+    throw new Error('memory extraction output reached max tokens')
+  }
 }
-async function callExtraction(llm: MemoryRecallLlm, agent: Agent, prompt: string, signal: AbortSignal): Promise<string> {
+async function callExtraction(llm: MemoryRecallLlm, agent: Agent, prompt: string, signal: AbortSignal, diagnostics?: RecallDiagnostics): Promise<string> {
   const assembler = new BlockAssembler()
   for await (const chunk of llm.stream({
     provider: llm.provider, model: llm.model,
@@ -64,10 +101,13 @@ async function callExtraction(llm: MemoryRecallLlm, agent: Agent, prompt: string
     assembler.push(chunk)
   }
   signal.throwIfAborted()
-  assertFinish(assembler)
+  assertFinish(assembler, diagnostics)
   const raw = assembler.blocks().filter((block): block is Extract<ContentBlock, { type: 'text' }> => block.type === 'text')
     .map(block => block.text).join('')
-  if (raw.trim() === '') throw new Error('memory extraction model returned no text')
+  if (raw.trim() === '') {
+    markFailure(diagnostics, 'extract', 'extraction_empty_output')
+    throw new Error('memory extraction model returned no text')
+  }
   return raw
 }
 function groupedSlices(refs: readonly ResolvedMemoryRef[]): ResolvedMemoryRef[][] {
@@ -143,24 +183,52 @@ function materialExcerpt(sourceMaterial: string, fromSeq: number, throughSeq: nu
 export class MemoryRecall {
   private readonly stores = new Map<string, ArchitectMemoryStore>()
   constructor(private readonly ctx: Context, private readonly databasePath: (sessionId: string) => string = defaultDatabasePath) {}
-  async recall(session: { readonly sessionId: string; readonly agent: Agent }, input: MemoryRecallInput, llm: MemoryRecallLlm, signal: AbortSignal): Promise<MemoryRecallResult> {
-    if (input.question.trim() === '') throw new Error('memory recall question is empty')
+  async recall(session: { readonly sessionId: string; readonly agent: Agent }, input: MemoryRecallInput, llm: MemoryRecallLlm, signal: AbortSignal, diagnostics?: RecallDiagnostics): Promise<MemoryRecallResult> {
+    beginStage(diagnostics, 'validate')
+    if (input.question.trim() === '') {
+      markFailure(diagnostics, 'validate', 'invalid_input')
+      throw new Error('memory recall question is empty')
+    }
     const memoryByRef = new Map<string, MemoryRecallItem>()
     for (const item of input.memories) {
       const ref = item.ref.trim()
       const content = item.content.trim()
-      if (ref === '') throw new Error('memory recall ref is empty')
-      if (content === '') throw new Error(`memory recall content for ${ref} is empty`)
+      if (ref === '') {
+        markFailure(diagnostics, 'validate', 'invalid_input')
+        throw new Error('memory recall ref is empty')
+      }
+      if (content === '') {
+        markFailure(diagnostics, 'validate', 'invalid_input')
+        throw new Error(`memory recall content for ${ref} is empty`)
+      }
       const previous = memoryByRef.get(ref)
       if (previous !== undefined && previous.content !== content) {
+        markFailure(diagnostics, 'validate', 'invalid_input')
         throw new Error(`memory recall content for ${ref} is duplicated with different text`)
       }
       memoryByRef.set(ref, { ref, content })
     }
     const uniqueRefs = [...memoryByRef.keys()]
-    if (uniqueRefs.length === 0) throw new Error('memory recall is empty')
-    const store = this.store(session.sessionId)
-    const resolved = store.resolveMemoryRefs(uniqueRefs)
+    if (uniqueRefs.length === 0) {
+      markFailure(diagnostics, 'validate', 'invalid_input')
+      throw new Error('memory recall is empty')
+    }
+    beginStage(diagnostics, 'read')
+    let store: ArchitectMemoryStore
+    try {
+      store = this.store(session.sessionId)
+    } catch (error) {
+      markFailure(diagnostics, 'read', 'memory_reference_unavailable')
+      throw error
+    }
+    let resolved: ResolvedMemoryRef[]
+    try {
+      resolved = store.resolveMemoryRefs(uniqueRefs)
+    } catch (error) {
+      markFailure(diagnostics, 'read', 'memory_reference_unavailable')
+      throw error
+    }
+    beginStage(diagnostics, 'validate')
     for (const item of resolved) {
       const suppliedText = memoryByRef.get(item.ref)?.content.trim()
       const expected = item.memory.statement.trim()
@@ -168,6 +236,7 @@ export class MemoryRecall {
         ? suppliedText.slice(item.ref.length + 1).trim()
         : suppliedText
       if (suppliedBody === expected) continue
+      markFailure(diagnostics, 'validate', 'memory_content_mismatch')
       throw new Error(
         `召回工具实现有问题：记忆编号 ${item.ref} 对应的数据库记忆内容与传入内容不一致。请通知用户修改工具；继续重试会持续失败。`,
       )
@@ -180,8 +249,21 @@ export class MemoryRecall {
     for (const group of groups) {
       signal.throwIfAborted()
       const sliceNumber = group[0]!.sliceNumber
-      const range = store.compactionSegmentForSlice(sliceNumber)
-      const sourceText = await this.sliceSource(session.sessionId, range.startSeq, range.endSeq, signal)
+      beginStage(diagnostics, 'read')
+      let range: ReturnType<ArchitectMemoryStore['compactionSegmentForSlice']>
+      try {
+        range = store.compactionSegmentForSlice(sliceNumber)
+      } catch (error) {
+        markFailure(diagnostics, 'read', 'memory_slice_unavailable')
+        throw error
+      }
+      let sourceText: string
+      try {
+        sourceText = await this.sliceSource(session.sessionId, range.startSeq, range.endSeq, signal)
+      } catch (error) {
+        markFailure(diagnostics, 'read', 'source_unavailable')
+        throw error
+      }
       const prompt = memoryExtractionPrompt({
         question: input.question,
         sliceNumber,
@@ -189,13 +271,44 @@ export class MemoryRecall {
         memoryText: group.map(ref => `- ${ref.ref} ${memoryByRef.get(ref.ref)!.content}`).join('\n'),
         sourceText,
       })
-      const parsed = parseMemoryExtraction(await callExtraction(llm, session.agent, prompt, signal), sliceNumber, group.map(ref => ref.ref))
+      beginStage(diagnostics, 'extract')
+      let raw: string
+      try {
+        raw = await callExtraction(llm, session.agent, prompt, signal, diagnostics)
+      } catch (error) {
+        if (diagnostics !== undefined && (diagnostics.stage !== 'extract' || diagnostics.code === undefined)) {
+          markFailure(diagnostics, 'extract', 'extraction_failed')
+        }
+        throw error
+      }
+      beginStage(diagnostics, 'parse')
+      let parsed: ReturnType<typeof parseMemoryExtraction>
+      try {
+        parsed = parseMemoryExtraction(raw, sliceNumber, group.map(ref => ref.ref))
+      } catch (error) {
+        markFailure(
+          diagnostics,
+          'parse',
+          error instanceof Error && error.message.startsWith('memory extraction did not handle refs:')
+            ? 'unhandled_references'
+            : 'invalid_extraction_output',
+        )
+        throw error
+      }
       for (const ref of parsed.irrelevantRefs) irrelevantRefs.add(ref)
       for (const candidate of parsed.segments) {
+        beginStage(diagnostics, 'read')
+        let excerpt: string
+        try {
+          excerpt = materialExcerpt(sourceText, candidate.fromSeq, candidate.throughSeq)
+        } catch (error) {
+          markFailure(diagnostics, 'read', 'source_unavailable')
+          throw error
+        }
         const segment = {
           ...candidate,
           sliceNumber,
-          text: materialExcerpt(sourceText, candidate.fromSeq, candidate.throughSeq),
+          text: excerpt,
         }
         const text = formatSegments([...segments, segment])
         if (estimateTokens(text) > MEMORY_RECALL_MAX_TOKENS) {
@@ -287,7 +400,7 @@ export function recallToolDefinition() {
     } as const,
   }
 }
-export function createMemoryRecallTool(ctx: Context, agent: Agent, team: () => TeamBinding, databasePath?: (sessionId: string) => string) {
+export function createMemoryRecallTool(ctx: Context, agent: Agent, team: () => TeamBinding, databasePath?: (sessionId: string) => string, logOptions?: RecallLogOptions) {
   const recall = new MemoryRecall(ctx, databasePath)
   return defineTool({
     ...recallToolDefinition(),
@@ -301,12 +414,88 @@ export function createMemoryRecallTool(ctx: Context, agent: Agent, team: () => T
       render: (_args, value) => [{ type: 'text' as const, text: JSON.stringify(value) }],
     },
     async execute({ question, memories }, exec) {
-      if (exec.agent !== agent) throw new Error(`Session ${agent.id}: recall_memory must be called by its architect`)
-      const target = await commanderTarget(ctx, agent, team())
-      const result = await recall.recall({ sessionId: agent.id, agent }, { question, memories }, {
-        provider: target.provider, model: target.model, stream: options => ctx.llm.stream(options),
-      }, exec.signal)
-      return { text: result.text, tokenCount: result.tokenCount, truncated: result.truncated, stopReason: result.stopReason, irrelevantRefs: [...result.irrelevantRefs], unprocessedRefs: [...result.unprocessedRefs] }
+      const startedAt = performance.now()
+      const diagnostics: RecallDiagnostics = { stage: 'state' }
+      let target: { provider: string; model: string } | undefined
+      let extractionCalls = 0
+      const logQuestion = question
+      const logMemories = memories.map(({ ref, content }) => ({ ref, content }))
+      const writeLog = (outcome:
+        | { readonly success: true; readonly result: RecallLogResult }
+        | { readonly success: false; readonly failure: RecallLogFailure }): void => {
+        try {
+          const extraction = {
+            role: 'commander' as const,
+            ...(target === undefined ? {} : { provider: target.provider, model: target.model }),
+            calls: extractionCalls,
+          }
+          const base = {
+            sessionId: String(agent.id),
+            callId: String(exec.callId),
+            ...(exec.rootCallId === undefined ? {} : { rootCallId: String(exec.rootCallId) }),
+            question: logQuestion,
+            memories: logMemories,
+            durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
+            extraction,
+          }
+          const record: RecallLogRecord = outcome.success
+            ? { ...base, success: true, result: outcome.result }
+            : { ...base, success: false, failure: outcome.failure }
+          appendRecallLog(record, logOptions)
+        } catch {
+          // Local logging is best-effort and must never change the recall outcome.
+        }
+      }
+      try {
+        if (exec.agent !== agent) {
+          markFailure(diagnostics, 'state', 'agent_mismatch')
+          throw new Error(`Session ${agent.id}: recall_memory must be called by its architect`)
+        }
+        beginStage(diagnostics, 'model')
+        let resolvedTarget: { provider: string; model: string }
+        try {
+          resolvedTarget = await commanderTarget(ctx, agent, team())
+          target = resolvedTarget
+        } catch (error) {
+          markFailure(diagnostics, 'model', 'model_unavailable')
+          throw error
+        }
+        const llm: MemoryRecallLlm = {
+          provider: resolvedTarget.provider,
+          model: resolvedTarget.model,
+          stream: options => {
+            extractionCalls += 1
+            return ctx.llm.stream(options)
+          },
+        }
+        const result = await recall.recall({ sessionId: agent.id, agent }, { question, memories }, llm, exec.signal, diagnostics)
+        const value = {
+          text: result.text,
+          tokenCount: result.tokenCount,
+          truncated: result.truncated,
+          stopReason: result.stopReason,
+          irrelevantRefs: [...result.irrelevantRefs],
+          unprocessedRefs: [...result.unprocessedRefs],
+        }
+        writeLog({
+          success: true,
+          result: {
+            tokenCount: result.tokenCount,
+            truncated: result.truncated,
+            stopReason: result.stopReason,
+            irrelevantRefs: [...result.irrelevantRefs],
+            unprocessedRefs: [...result.unprocessedRefs],
+          },
+        })
+        return value
+      } catch (error) {
+        const cancelled = exec.signal.aborted || (error instanceof Error && error.name === 'AbortError')
+        const failure: RecallLogFailure = cancelled
+          ? { stage: 'cancel', code: 'cancelled' }
+          : { stage: diagnostics.stage, code: diagnostics.code ?? 'unknown' }
+        writeLog({ success: false, failure })
+        throw error
+      }
     },
   })
 }

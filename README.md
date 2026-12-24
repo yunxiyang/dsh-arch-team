@@ -38,3 +38,12 @@ pnpm dsh --profile arch-team-web --host 127.0.0.1 --port 0 --no-open
 插件同时提供一个可选的右侧栏 “Agent 网络” 页面。它读取当前 Session 的 Agent 家族和上下文投影，展示角色节点、父子关系、运行状态与上下文占用。实现位于 `src/client/`，与团队交互和账本逻辑分开。
 
 当前核心团队由架构师、指挥官、探索者、检索员、执行者、审查官和操作员组成。
+
+## 召回调用日志
+
+每次架构师调用 `recall_memory` 时（成功、截断、失败或取消），工具在本地追加一行 JSONL 调用日志；**不会**记录召回原文 `text`、切片/历史原文、提示词、模型原始响应或异常堆栈/详情。日志是敏感本地明文数据：`question` 与 `memories`（其中 `content` 是所选记忆的明文正文）会原样记录，若不希望它们留在磁盘上，请不要在问题或记忆正文中放入敏感信息。
+
+- **位置与保留**：`<DSH_HOME 或 ~/.dsh>/storages/arch_team/recall_logs/YYYY-MM-DD.jsonl`（按本地自然日分文件，`timestamp` 为 UTC ISO 时间）。目录默认 `0700`、文件 `0600`（在支持的平台）；追加时拒绝符号链接的日志目录/日文件。每次写入顺带清理超过最近 30 个本地自然日的合法日期普通文件，不删除其他文件、目录或软链接。
+- **查找**：直接查看对应日期的 `.jsonl` 或使用 `jq`，例如 `jq -c 'select(.success == false)' ~/.dsh/storages/arch_team/recall_logs/*.jsonl`；若设置了 `DSH_HOME`，把 `~/.dsh` 替换为该目录。
+- **字段用途**：公共字段 `timestamp`、`sessionId`（调用日志的架构师 Session ID）、`callId`（DSH 工具调用 ID，对应原会话 `tool/call`、`tool/result`）、可选 `rootCallId`、`question`、`memories`（`{ref, content}` 原样副本）、`durationMs`、`success`、`extraction`（`{ role: "commander", provider?, model?, calls }`：`role` 表示提取使用指挥官模型而非架构师；`provider`/`model` 在选路成功后记录；`calls` 是实际发起的提取 LLM 流次数，不是切片数）。成功时带 `result`（仅 `tokenCount`、`truncated`、`stopReason`、`irrelevantRefs`、`unprocessedRefs`）；失败时带 `failure`（安全枚举 `stage` 与 `code`，不写异常文本）。
+- **记录时点与隔离**：成功返回前或异常原样抛出前写入；目录创建、清理、序列化或写入失败被静默忽略，不改变正常召回结果、原始抛错、取消语义或提示词/压缩行为。兼容活跃指挥官模型路由与持久化的指挥官模型选择；不记录请求头或其他模型选项。
