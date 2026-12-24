@@ -1,7 +1,7 @@
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { describe, expect, it } from 'vitest'
 import { LedgerService } from '../src/state/ledger.ts'
-import type { Ledger } from '../src/state/schema.ts'
+import { ledgerSchema, type Ledger } from '../src/state/schema.ts'
 import type { StateStore } from '../src/state/store.ts'
 
 function ledgerFixture(initial: Ledger | null = null) {
@@ -207,5 +207,71 @@ describe('team ledger', () => {
     await service.settleTeam(root)
     expect(service.read(root)!.interactions).toEqual([])
     expect(service.entries(root).filter(e => e.channel !== 'user').every(e => e.balance === 0)).toBe(true)
+  })
+})
+
+
+describe('user-channel accumulation and strict schema boundaries', () => {
+  it('permits multiple real user inputs to accumulate and replies to close them one at a time', async () => {
+    const { service, current } = ledgerFixture()
+    await service.record(root, 'user', 'architect', 'user')
+    await service.record(root, 'user', 'architect', 'user')
+    expect(service.balance(root, 'user', 'architect', 'user')).toBe(-2)
+    expect(service.balance(root, 'architect', 'user', 'user')).toBe(2)
+    expect(service.total(root)).toBe(0)
+    expect(ledgerSchema.safeParse(current()).success).toBe(true)
+
+    await service.record(root, 'architect', 'user', 'user')
+    expect(service.balance(root, 'user', 'architect', 'user')).toBe(-1)
+    expect(service.balance(root, 'architect', 'user', 'user')).toBe(1)
+    expect(ledgerSchema.safeParse(current()).success).toBe(true)
+    await service.record(root, 'architect', 'user', 'user')
+    expect(service.balance(root, 'user', 'architect', 'user')).toBe(0)
+    expect(service.balance(root, 'architect', 'user', 'user')).toBe(0)
+    await expect(service.record(root, 'architect', 'user', 'user')).rejects.toThrow('no open user interaction to close')
+  })
+
+  it('accepts a new user input when one user debt is already open, and settles each debt separately', async () => {
+    const { service, current } = ledgerFixture()
+    await service.record(root, 'user', 'architect', 'user')
+    await service.record(root, 'user', 'architect', 'user')
+    expect(service.balance(root, 'user', 'architect', 'user')).toBe(-2)
+    await service.record(root, 'architect', 'user', 'user')
+    expect(service.balance(root, 'user', 'architect', 'user')).toBe(-1)
+    await service.record(root, 'architect', 'user', 'user')
+    expect(ledgerSchema.safeParse(current()).success).toBe(true)
+  })
+
+  it('still rejects multi-open balances on every team channel and user imbalance or non-integer schema data', () => {
+    const base = { schemaVersion: 1 as const, revision: 1, balanceRevision: 1, rootSessionId: root }
+    for (const channel of ['work', 'task', 'blocking_question', 'async_question'] as const) {
+      const [a, b] = channel === 'work' || channel === 'async_question'
+        ? ['architect', 'commander']
+        : ['commander', 'executor']
+      const ledger = {
+        ...base, interactions: [],
+        entries: [
+          { node: a, peer: b, channel, balance: -2 },
+          { node: b, peer: a, channel, balance: 2 },
+        ],
+      }
+      const parsed = ledgerSchema.safeParse(ledger)
+      expect(parsed.success).toBe(false)
+      if (!parsed.success) expect(parsed.error.issues.some(issue => issue.message.includes('has balance -2'))).toBe(true)
+    }
+    expect(ledgerSchema.safeParse({
+      ...base, interactions: [],
+      entries: [
+        { node: 'user', peer: 'architect', channel: 'user', balance: -2 },
+        { node: 'architect', peer: 'user', channel: 'user', balance: 1 },
+      ],
+    }).success).toBe(false)
+    expect(ledgerSchema.safeParse({
+      ...base, interactions: [],
+      entries: [
+        { node: 'user', peer: 'architect', channel: 'user', balance: -1.5 },
+        { node: 'architect', peer: 'user', channel: 'user', balance: 1.5 },
+      ],
+    }).success).toBe(false)
   })
 })

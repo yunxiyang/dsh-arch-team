@@ -177,8 +177,11 @@ function assertLedgerState(ledger: z.infer<typeof ledgerSchema>, context: z.Refi
       if (paired.has(key)) continue
       paired.add(key)
       paired.add(reverseKey)
-      if (Math.abs(entry.balance) !== 1) {
+      if (entry.channel !== 'user' && Math.abs(entry.balance) !== 1) {
         context.addIssue({ code: 'custom', path: ['entries'], message: `Entry ${key} has balance ${entry.balance}` })
+      }
+      if (entry.channel === 'user' && !Number.isInteger(entry.balance)) {
+        context.addIssue({ code: 'custom', path: ['entries'], message: `Entry ${key} has non-integer balance ${entry.balance}` })
       }
       if (!channelPeerAllowed(entry.channel, entry.node, entry.peer)) {
         context.addIssue({ code: 'custom', path: ['entries'], message: `Entry ${key} has an invalid channel route` })

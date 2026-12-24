@@ -41,7 +41,7 @@ function harness() {
     [String(operatorId), { role: 'operator', rootSessionId: rootId, sessionId: operatorId }],
   ])
   const store = {
-    read: (id: unknown) => String(id) === String(rootId) ? rootState : memberStates.get(String(id)) ?? null,
+    read: (id: unknown) => String((id as { id?: unknown })?.id ?? id) === String(rootId) ? rootState : memberStates.get(String((id as { id?: unknown })?.id ?? id)) ?? null,
     readLedger: () => ledger,
     withTeamLock: async (
       _rootId: unknown,
@@ -71,14 +71,14 @@ function harness() {
   const ledgerService = new LedgerService(store)
   const sent: { target: string; text: string }[] = []
   const agents = new Map<string, unknown>([
-    [String(rootId), { id: rootId, status: 'idle', inbox: { nextTurn: [], nextStep: [] }, steer: vi.fn(), cancel: vi.fn(), whenIdle: async () => undefined, session: { seq: 1 } }],
+    [String(rootId), { id: rootId, status: 'idle', inbox: { nextTurn: [], nextStep: [] }, steer: vi.fn(), cancel: vi.fn(), whenIdle: async () => undefined, session: { id: rootId, seq: 1, snapshotEvents: () => [] } }],
     [String(commanderId), { id: commanderId, status: 'idle', inbox: { nextTurn: [], nextStep: [] }, cancel: vi.fn(), whenIdle: async () => undefined, session: { seq: 1 } }],
     [String(executorId), { id: executorId, status: 'idle', inbox: { nextTurn: [], nextStep: [] }, cancel: vi.fn(), whenIdle: async () => undefined, session: { seq: 1 } }],
     [String(operatorId), { id: operatorId, status: 'idle', inbox: { nextTurn: [], nextStep: [] }, cancel: vi.fn(), whenIdle: async () => undefined, session: { seq: 1 } }],
   ])
   const ctx = {
     on: vi.fn(() => () => undefined),
-    agents: { get: (id: unknown) => agents.get(String(id)) },
+    agents: { get: (id: unknown) => agents.get(String(id)), turnBoundaryOf: () => ({ lastTurn: 1, openTurnStartSeq: null }) },
     subagents: {
       sendMessage: vi.fn(async (_from: unknown, target: unknown, content: { text: string }[]) => {
         sent.push({ target: String(target), text: content.map(block => block.text).join('') })
@@ -319,5 +319,35 @@ describe('ledger-backed interactions', () => {
     expect(h.ledger().interactions.map(item => item.channel).sort()).toEqual(['task', 'work'])
     expect(h.ledger().interactions.some(item => item.to === 'executor' || item.from === 'executor')).toBe(false)
     await expect(pending).rejects.toThrow(/cancelled|停止|stopped/i)
+  })
+})
+
+
+describe('user-channel lifecycle through Interactions', () => {
+  it('accumulates two input events and closes one user debt per terminal turn', async () => {
+    const h = harness()
+    await h.interactions.recordUserInput(h.architectAgent as never, 2)
+    expect(h.ledgerService.balance(rootId, 'user', 'architect', 'user')).toBe(-2)
+    expect(h.ledgerService.balance(rootId, 'architect', 'user', 'user')).toBe(2)
+    const session = (h.architectAgent as unknown as { session: { snapshotEvents: () => unknown[] } }).session
+    session.snapshotEvents = () => [{
+      type: 'plugin:dsh-arch-team/terminal', ignorable: true, seq: 1, time: 1,
+      data: { turn: 1, kind: 'reply_user' },
+    }]
+    await h.interactions.recordUserReply(h.architectAgent as never, 1)
+    expect(h.ledgerService.balance(rootId, 'architect', 'user', 'user')).toBe(1)
+    session.snapshotEvents = () => []
+    await h.interactions.recordUserReply(h.architectAgent as never, 1)
+    expect(h.ledgerService.balance(rootId, 'architect', 'user', 'user')).toBe(1)
+    await h.interactions.recordUserReply(h.architectAgent as never, 2)
+    expect(h.ledgerService.balance(rootId, 'architect', 'user', 'user')).toBe(1)
+    // A normal assistant text response closes the second debt once (no terminal record needed).
+    session.snapshotEvents = () => [{
+      type: 'assistant/message', seq: 2, time: 2,
+      data: { turn: 2, message: { role: 'assistant', content: [{ type: 'text', text: 'done' }] } },
+    }]
+    await h.interactions.recordUserReply(h.architectAgent as never, 2)
+    expect(h.ledgerService.balance(rootId, 'architect', 'user', 'user')).toBe(0)
+    expect(h.ledgerService.balance(rootId, 'user', 'architect', 'user')).toBe(0)
   })
 })

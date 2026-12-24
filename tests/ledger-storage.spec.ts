@@ -438,3 +438,39 @@ describe('real storage boundary with strict ledger records', () => {
   })
 
 })
+
+
+describe('real strict storage with multiple user inputs', () => {
+  it('persists and reads user ±2 while rejecting a team duplicate read', async () => {
+    const { ctx, store, state } = await realStore()
+    const sessionRoot = {
+      schemaVersion: 1 as const, revision: 1, rootSessionId: root, sessionId: root, role: 'architect' as const,
+      activeTask: false, waitingUser: false, taskList: '', team: { state: 'initializing' as const, members: {} },
+    }
+    await (store['domain'] as unknown as { table: (name: string) => { put: (key: unknown, value: unknown) => Promise<void> } }).table('sessions').put(root, sessionRoot)
+    const service = new LedgerService(store)
+    await service.record(root, 'user', 'architect', 'user')
+    await service.record(root, 'user', 'architect', 'user')
+    const saved = state.tables.ledgers![String(root)] as { revision: number; entries: { node: string; peer: string; channel: string; balance: number }[] }
+    expect(saved.revision).toBe(2)
+    expect(saved.entries).toContainEqual({ node: 'user', peer: 'architect', channel: 'user', balance: -2 })
+    expect(saved.entries).toContainEqual({ node: 'architect', peer: 'user', channel: 'user', balance: 2 })
+    expect(new LedgerService(store).read(root)).toMatchObject({ revision: 2, balanceRevision: 2 })
+    await new LedgerService(store).record(root, 'architect', 'user', 'user')
+    await new LedgerService(store).record(root, 'architect', 'user', 'user')
+    expect(new LedgerService(store).read(root)).toMatchObject({ revision: 4, balanceRevision: 4 })
+
+    const corruptTeam = {
+      schemaVersion: 1, revision: 5, balanceRevision: 5, rootSessionId: root,
+      entries: [
+        { node: 'architect', peer: 'commander', channel: 'work', balance: -2 },
+        { node: 'commander', peer: 'architect', channel: 'work', balance: 2 },
+      ],
+      interactions: [],
+    }
+    await (store['domain'] as unknown as { table: (name: string) => { put: (key: unknown, value: unknown) => Promise<void> } }).table('ledgers').put(root, corruptTeam)
+    expect(() => new LedgerService(store).read(root)).toThrow()
+    await store.close()
+    await ctx.fiber.dispose()
+  })
+})

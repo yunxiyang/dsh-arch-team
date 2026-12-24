@@ -31,6 +31,7 @@ import {
   syncTeamMemberModelAtTurnStart,
 } from './team-model.ts'
 import { usesNativeTeamModelSelection } from './runtime-version.ts'
+import { gatePreStepUserInput } from './user-input-gate.ts'
 
 export const name = 'arch-team'
 export const inject = ['agents', 'agentPresets', 'agentTeams', 'commands', 'llm', 'sessionPersistence', 'sessionProjections', 'sessionQuery', 'sessions', 'storageDomain', 'subagents', 'systemPrompt', 'tokenMeter', 'tools', 'userQuestions', 'workspaceRegistry']
@@ -277,28 +278,30 @@ export async function apply(ctx: Context): Promise<void> {
     }
     const userInputs = partition.user.filter(message =>
       message.content.some(block => block.type === 'text' && block.text.trim().length > 0))
-    if (role === 'architect' && userInputs.length > 0) {
-      await team.installArchitect(agent, signal)
-      await team.ensureTeam(agent, signal)
-      await interactions.recordUserInput(agent, userInputs.length)
-    }
     const decision = await next()
     if (decision.kind !== 'enter') return decision
     const withoutDeferred = filterIgnoredSettlements(decision.messages, deferred)
     const filtered = filterIgnoredSettlements(withoutDeferred, partition.ignored)
-    if (partition.ignored.length > 0 && !hasBusinessInput(filtered)) {
-      return { ...decision, messages: [] }
-    }
-    const nextDecision = filtered.length === decision.messages.length ? decision : { ...decision, messages: filtered }
-    if (modelSelection === undefined) return nextDecision
-    return cacheGuard.guard({
-      agent,
+    const requested = { ...decision, messages: partition.ignored.length > 0 && !hasBusinessInput(filtered) ? [] : filtered }
+    return gatePreStepUserInput({
       role,
-      step,
-      messages,
-      selection: modelSelection,
-      decision: nextDecision,
-      signal,
+      userInputCount: userInputs.length,
+      modelSelection,
+      requested,
+      guard: decision => cacheGuard.guard({
+        agent,
+        role,
+        step,
+        messages,
+        selection: modelSelection!,
+        decision,
+        signal,
+      }),
+      recordAccepted: async () => {
+        await team.installArchitect(agent, signal)
+        await team.ensureTeam(agent, signal)
+        await interactions.recordUserInput(agent, userInputs.length)
+      },
     })
   })
   ctx.on('agent/turn-stopping', async ({ agent, turn, signal }) => {
