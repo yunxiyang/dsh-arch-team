@@ -9,6 +9,7 @@ import { LedgerService } from '../src/state/ledger.ts'
 import { LegacyLedgerError, StateStore } from '../src/state/store.ts'
 import { Supervisor } from '../src/supervisor.ts'
 import { LEDGER_STATE_ROUTE, TEAM_RESET_ROUTE, watchLedgerState } from '../src/host/ledger-state.ts'
+import { Interactions } from '../src/interactions.ts'
 
 interface Snapshot {
   readonly tables: Record<string, Record<string, unknown>>
@@ -115,13 +116,25 @@ async function storeWithLedger(ledger: unknown) {
   return { ctx, store, state }
 }
 
+const oldAllZero = {
+  schemaVersion: 1,
+  revision: 5766,
+  rootSessionId: root,
+  entries: [
+    { node: 'architect', peer: 'commander', channel: 'work', balance: 0 },
+    { node: 'commander', peer: 'architect', channel: 'work', balance: 0 },
+    { node: 'executor', peer: 'commander', channel: 'question', balance: 0 },
+    { node: 'commander', peer: 'executor', channel: 'question', balance: 0 },
+    { node: 'executor', peer: 'commander', channel: 'task', balance: 0 },
+    { node: 'commander', peer: 'executor', channel: 'task', balance: 0 },
+  ],
+}
+
 describe('real storage boundary with strict ledger records', () => {
-  it('treats a legacy ledger whose every balance is zero as an empty new ledger', async () => {
+  it('treats a legacy ledger whose every balance is zero as an absent ledger', async () => {
     const { ctx, store } = await storeWithLedger(clearedOld)
     const service = new LedgerService(store)
-    expect(service.read(root)).toEqual({
-      schemaVersion: 1, revision: 1, balanceRevision: 1, rootSessionId: root, entries: [], interactions: [],
-    })
+    expect(service.read(root)).toBeNull()
     expect(service.assertValid(root)).toBeUndefined()
     expect(() => service.assertValid(root)).not.toThrow()
     await store.close()
@@ -176,7 +189,7 @@ describe('real storage boundary with strict ledger records', () => {
     await ctx.fiber.dispose()
   })
 
-  it('treats all-zero entries in an old ledger as a new empty ledger, even when the old ledger has a settled legacy pair', async () => {
+  it('treats all-zero entries in an old ledger as an absent ledger, even when the old ledger has a settled legacy pair', async () => {
     const oldZeroPair = {
       ...legacyBase,
       revision: 3,
@@ -186,9 +199,73 @@ describe('real storage boundary with strict ledger records', () => {
       ],
     }
     const { ctx, store } = await storeWithLedger(oldZeroPair)
-    expect(new LedgerService(store).read(root)).toEqual({
-      schemaVersion: 1, revision: 1, balanceRevision: 1, rootSessionId: root, entries: [], interactions: [],
+    expect(new LedgerService(store).read(root)).toBeNull()
+    await store.close()
+    await ctx.fiber.dispose()
+  })
+
+  it('records the first interaction after a zero-balance legacy ledger fixture and advances revisions', async () => {
+    const { ctx, store, state } = await storeWithLedger(oldAllZero)
+    const service = new LedgerService(store)
+    expect(service.read(root)).toBeNull()
+    expect(state.tables.ledgers![String(root)]).toEqual(oldAllZero)
+    await service.record(root, 'user', 'architect', 'user')
+    expect(state.tables.ledgers![String(root)]).toEqual({
+      schemaVersion: 1,
+      revision: 1,
+      balanceRevision: 1,
+      rootSessionId: root,
+      entries: [
+        { node: 'user', peer: 'architect', channel: 'user', balance: -1 },
+        { node: 'architect', peer: 'user', channel: 'user', balance: 1 },
+      ],
+      interactions: [],
     })
+    expect(service.read(root)).toEqual(state.tables.ledgers![String(root)])
+    await service.record(root, 'architect', 'user', 'user')
+    expect(service.read(root)).toMatchObject({ revision: 2, balanceRevision: 2, interactions: [] })
+    await store.close()
+    await ctx.fiber.dispose()
+  })
+
+  it('records user input through Interactions on a zero-balance legacy fixture and persists a strict new ledger', async () => {
+    const { ctx, store, state } = await storeWithLedger(oldAllZero)
+    // Seed the required sessions table through the real domain table.
+    const sessionRoot = {
+      schemaVersion: 1 as const, revision: 1, rootSessionId: root, sessionId: root, role: 'architect' as const,
+      activeTask: false, waitingUser: false, taskList: '', team: { state: 'initializing' as const, members: {} },
+    }
+    const sessions = store['domain'] as unknown as { table: (name: string) => { put: (key: unknown, value: unknown) => Promise<void> } }
+    await sessions.table('sessions').put(root, sessionRoot)
+    const interactions = new Interactions(
+      {
+        on: () => () => undefined,
+        agents: {
+          turnBoundaryOf: () => ({ lastTurn: 1 }),
+          get: () => undefined,
+        },
+        subagents: {},
+      } as never,
+      store,
+      {} as never,
+      new LedgerService(store),
+      async () => undefined,
+    )
+    const agent = { id: root, session: { id: root } } as never
+    expect(new LedgerService(store).read(root)).toBeNull()
+    await interactions.recordUserInput(agent, 1)
+    expect(state.tables.ledgers![String(root)]).toEqual({
+      schemaVersion: 1, revision: 1, balanceRevision: 1, rootSessionId: root,
+      entries: [
+        { node: 'user', peer: 'architect', channel: 'user', balance: -1 },
+        { node: 'architect', peer: 'user', channel: 'user', balance: 1 },
+      ],
+      interactions: [],
+    })
+    const reRead = new LedgerService(store).read(root)
+    expect(reRead).toEqual(state.tables.ledgers![String(root)])
+    await new LedgerService(store).record(root, 'architect', 'user', 'user')
+    expect(new LedgerService(store).read(root)).toMatchObject({ revision: 2, balanceRevision: 2 })
     await store.close()
     await ctx.fiber.dispose()
   })

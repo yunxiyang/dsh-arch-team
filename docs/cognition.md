@@ -122,7 +122,7 @@ balance[A][B][channel] + balance[B][A][channel] = 0
 
 账本为单一严格格式，同时保存当前未结清的团队交互原文：每笔包含 channel、from、to、body、delivery（仅 task）、createdAt 与 corrections（原样纠正记录）；body、createdAt、balanceRevision 等均必填，且开放余额必须与交互的方向、路由、成对和 task 交付类型一致。建立/结清与余额在同一次账本写入中完成；已关闭交互的正文随记录移除，不保留已关闭历史。缺少字段或内容不一致的新格式记录会明确报错，不自动补正文或补记录；`revision` 随每次账本写入递增，`balanceRevision` 只在余额变化路径递增；Supervisor 的“余额进展”只看 `balanceRevision`。
 
-旧结构仅在能确定（含 `question` 通道或缺少 `interactions`/`balanceRevision`）且逐条所有余额均为 0 时当新空账初始化，不转换旧 entries；任一非零旧账明确要求显式强制恢复，普通读取/写入/巡检不会覆盖清空或猜测迁移。只有显式强制恢复可清空旧/不可读账本并替换为空白新账。
+旧结构仅在能确定（含 `question` 通道或缺少 `interactions`/`balanceRevision`）且逐条所有余额均为 0 时视为不存在账本（读写统一返回 `null`），不转换旧 entries，只读不写盘；首次实际记账生成严格新账 `revision=1`、`balanceRevision=1`。任一非零旧账明确要求显式强制恢复，普通读取/写入/巡检不会覆盖清空或猜测迁移。只有显式强制恢复可清空非零旧/不可读账本并替换为空白新账。
 
 `team_status` 返回以当前角色为中心的个人账本（保留 `role`/`activeTask`/`waitingUser`/`total`/`entries` 兼容字段，新增 `personalLedger` 文本）：列出自己名下开放的团队交互、正负方向与团队净额、完整原文与纠正、谁在等、由谁用哪个工具正常结清；不展示无关成员正文或已关闭历史。Supervisor 提醒直接嵌入同一份 `personalLedger`。
 

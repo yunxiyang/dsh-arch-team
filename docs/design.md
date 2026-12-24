@@ -282,10 +282,11 @@ member_reply
 `ledgers` 表在 storage-domain 打开时使用最小宽读记录，仅保留原始记录，避免旧 `question` 或旧布局导致整个 domain（以及无关 Session）被拒绝；真正的严格校验在 StateStore 账本访问边界执行。
 
 - 无账本记录：按正常方式新建。
-- 能确定为旧结构（`question` 通道，或缺少 `interactions`/`balanceRevision` 的旧布局）且逐条所有余额均为 0（不是仅总和为 0）：直接当作新空账处理，不转换旧 entries，不写回旧字段。
+- 能确定为旧结构（`question` 通道，或缺少 `interactions`/`balanceRevision` 的旧布局）且逐条所有余额均为 0（不是仅总和为 0）：读取和写入都把该记录视为不存在（返回 `null`），不转换旧 entries、不写回旧字段；首次实际记账时直接写严格新账 `revision=1`、`balanceRevision=1`。只读不写盘。
 - 旧结构有任一非零余额：抛 `LegacyLedgerError` 并提示需要显式强制恢复；普通读取、写入、Supervisor 巡检、归档停止都不会自动覆盖、清空或迁移它。
 - 缺少字段或内容不一致的新格式账本：按损坏的新账本报错，不当作旧账迁移；损坏的新账不会被自动当作旧账迁移或清空，需显式强制恢复。
-- 显式强制恢复是唯一可以重置旧/不可读账本的路径，直接替换为新空账（`revision=1, balanceRevision=1, entries=[], interactions=[]`）；状态接口遇到可恢复的旧账会返回 `recoveryRequired: true`，恢复入口保持可见；损坏的新账仍可按显式恢复处理。
+- 显式强制恢复是唯一可以重置非零旧/不可读账本的路径，直接替换为新空账（`revision=1, balanceRevision=1, entries=[], interactions=[]`）；状态接口遇到可恢复的旧账会返回 `recoveryRequired: true`，恢复入口保持可见；损坏的新账仍可按显式恢复处理。全零旧账无需恢复，首次记账会自然转为新账。
+- 新账首次写入与不存在账本使用同一套校验：`previous === null` 时必须产生 `revision=1, balanceRevision=1`；之后每次写入递增 revision，余额变化时递增 balanceRevision。
 
 ### 5.2 通道
 

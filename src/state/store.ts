@@ -67,15 +67,18 @@ function legacyLedgerSettled(raw: Record<string, unknown>): boolean {
     && (entry as Record<string, unknown>).balance === 0)
 }
 
-/** Parse a stored ledger into the current strict shape. */
-function readStoredLedger(rootId: SessionId, raw: unknown): Ledger | null {
+/**
+ * Resolve one stored ledger for both reads and writes. A missing record and a
+ * settled (all-zero) old-format ledger both mean "no ledger yet": null. Any
+ * non-zero old ledger requires explicit force recovery; a corrupt new record
+ * is rejected as-is.
+ */
+function storedLedgerOf(rootId: SessionId, raw: unknown): Ledger | null {
   if (raw === undefined || raw === null) return null
   const shape = ledgerShapeOf(raw)
   if (shape.kind === 'new') return shape.value
   if (shape.kind === 'old') {
-    if (legacyLedgerSettled(shape.value)) {
-      return { schemaVersion: 1, revision: 1, balanceRevision: 1, rootSessionId: rootId, entries: [], interactions: [] }
-    }
+    if (legacyLedgerSettled(shape.value)) return null
     throw new LegacyLedgerError(rootId)
   }
   throw new Error(`Ledger ${rootId}: invalid ledger record`)
@@ -134,7 +137,7 @@ export class StateStore {
   }
 
   readLedger(rootId: SessionId): Ledger | null {
-    return readStoredLedger(rootId, this.ledgerTable.get(rootId))
+    return storedLedgerOf(rootId, this.ledgerTable.get(rootId))
   }
 
   readCheckpoint(sessionId: SessionId): CheckpointState | null {
@@ -203,30 +206,14 @@ export class StateStore {
 
   private async updateLedger(rootId: SessionId, root: SessionId, change: LedgerChange): Promise<Ledger> {
     if (root !== rootId) throw new Error(`Ledger ${root}: root lock mismatch ${rootId}`)
-    const raw = this.ledgerTable.get(root) ?? null
-    let previous: Ledger | null
-    let legacy = false
-    if (raw === null) {
-      previous = null
-    } else {
-      const shape = ledgerShapeOf(raw)
-      if (shape.kind === 'old') {
-        if (!legacyLedgerSettled(shape.value)) throw new LegacyLedgerError(root)
-        previous = null
-        legacy = true
-      } else if (shape.kind === 'new') {
-        previous = shape.value
-      } else {
-        throw new Error(`Ledger ${root}: invalid ledger record`)
-      }
-    }
+    const previous = storedLedgerOf(root, this.ledgerTable.get(root))
     const next = ledgerSchema.parse(change(previous))
     const previousBalanceRevision = previous?.balanceRevision
     const balanceRevisionOk = previous === null
       ? next.balanceRevision === 1
       : next.balanceRevision === previousBalanceRevision
         || next.balanceRevision === (previousBalanceRevision ?? 0) + 1
-    const revisionOk = legacy || previous === null
+    const revisionOk = previous === null
       ? next.revision === 1
       : next.revision === previous.revision + 1
     if (next.rootSessionId !== root || !revisionOk || !balanceRevisionOk) {
