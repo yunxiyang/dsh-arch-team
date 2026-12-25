@@ -25,6 +25,8 @@ pnpm dsh --profile arch-team-web --host 127.0.0.1 --port 0 --no-open
 
 ## 角色工具
 
+架构师（`architect`）和指挥官（`commander`）分别在自身 Agent scope 安装 scope-local 工具根，使用固定显式白名单隔离模型可见工具；外部 MCP 或其他动态注入不会进入两者的模型声明，也不会被按名调用，五类专业成员的工具与权限保持原状。架构师固定 13 项：`read_task_list`、`update_task_list`、`correct_commander`、`reply_user`、`waiting_user`、`wait_team`、`start_work`、`ask_commander`、`reply_commander`、`team_finish`、`team_stop`、`team_status`、`recall_memory`。指挥官固定 10 项：`ask_architect`、`reply_architect`、`notify_architect`、`report_architect_result`、`report_architect_failure`、`delegate`、`correct_member`、`member_reply`、`member_stop`、`team_status`。
+
 探索者可编辑 Markdown、MDX、reStructuredText、AsciiDoc 和文本文件。检索员只使用 `web_fetch` 读取明确 URL，并围绕问题完成证据筛选、来源比较、冲突处理和资料分析。执行者可编辑源码及单元测试。审查官的写入范围采用功能测试目录或文件命名，例如 `tests/functional/` 和 `example.e2e.ts`。执行者、审查官使用 `run_checks` 在宿主只读沙箱中执行检查。操作员可读取和检索工作区，并使用 shell 操作运行环境；它不提供 `write`、`edit` 或 `run_checks`。
 
 所有 `arch-team-*` 角色 preset 都挂载与标准 preset 一致的上下文压缩组：`compaction-basic`、`command-compact` 和 `tool-result-pruner`。模型路由仍继承架构师当前选择，不在角色 preset 中重复配置。

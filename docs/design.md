@@ -128,6 +128,8 @@ correct_commander
 waiting_user
 ```
 
+架构师和指挥官各自在 `agent.ctx` 安装 scope-local 工具根（`ctx.tools.setRoot`），用固定显式白名单同时过滤 `get`/`getAll`，避免动态 MCP/外部注入进入模型声明或执行路径。架构师固定 13 项：`read_task_list`、`update_task_list`、`correct_commander`、`reply_user`、`waiting_user`、`wait_team`、`start_work`、`ask_commander`、`reply_commander`、`team_finish`、`team_stop`、`team_status`、`recall_memory`（其中 `recall_memory` 由 index 独立注册，`team_status` 与指挥官共享）。指挥官固定 10 项：`ask_architect`、`reply_architect`、`notify_architect`、`report_architect_result`、`report_architect_failure`、`delegate`、`correct_member`、`member_reply`、`member_stop`、`team_status`。白名单显式静态、不从实际可见工具推导；安装失败或缺失/额外工具会报错，五类专业成员不受过滤；`ask_commander` 按角色各自安装，两个协调角色 scope 中不会同时存在。正常步骤的工具声明保持稳定；旧会话首次移除外部工具除外。
+
 指挥官使用：
 
 ```text

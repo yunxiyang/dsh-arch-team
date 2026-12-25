@@ -21,6 +21,7 @@ import { createMemoryRecallTool } from './memory-recall.ts'
 import { defaultDatabasePath } from './compaction/store.ts'
 import { Interactions } from './interactions.ts'
 import { installTeamTools } from './tools.ts'
+import { assertCoordinatorToolFilter, installCoordinatorToolFilter, type CoordinatorToolFilter, type CoordinatorRole } from './coordinator-tools.ts'
 import { Supervisor } from './supervisor.ts'
 import { terminalPreStepDecision } from './architect-terminal.ts'
 import { specialistRoles } from './state/schema.ts'
@@ -77,6 +78,7 @@ export async function apply(ctx: Context): Promise<void> {
   )
   supervisor.start()
   const disposers = new Map<Agent, () => void>()
+  const coordinatorFilters = new Map<Agent, CoordinatorToolFilter>()
   const selectedPresets = new WeakMap<Agent, string>()
   const observedPresets = new WeakMap<Agent, string | null>()
 
@@ -99,24 +101,92 @@ export async function apply(ctx: Context): Promise<void> {
     return declared ?? composed ?? null
   }
 
+  function coordinatorRole(role: ReturnType<typeof roleForPreset>): CoordinatorRole | undefined {
+    return role === 'architect' || role === 'commander' ? role : undefined
+  }
+
+  function disposeAgentResources(agent: Agent): void {
+    const dispose = disposers.get(agent)
+    disposers.delete(agent)
+    dispose?.()
+  }
+
+  function disposeAgentFilter(agent: Agent): void {
+    const filter = coordinatorFilters.get(agent)
+    coordinatorFilters.delete(agent)
+    filter?.dispose()
+  }
+
   function configure(agent: Agent): ReturnType<typeof roleForPreset> {
     const role = roleForPreset(declaredPreset(agent))
-    if (role && disposers.has(agent)) return role
-    disposers.get(agent)?.()
-    disposers.delete(agent)
+    const coordinator = coordinatorRole(role)
+    if (role && disposers.has(agent)) {
+      if (coordinator !== undefined) {
+        const filter = coordinatorFilters.get(agent)
+        if (filter === undefined || filter.role !== coordinator) {
+          throw new Error(`Session ${agent.id}: ${coordinator} tool whitelist root is not installed`)
+        }
+        if (!filter.enabled) filter.enable()
+        assertCoordinatorToolFilter(agent, coordinator)
+      }
+      return role
+    }
+    disposeAgentResources(agent)
+    const previousFilter = coordinatorFilters.get(agent)
+    if (coordinator === undefined) {
+      previousFilter?.disable()
+    } else if (previousFilter !== undefined && previousFilter.role !== coordinator) {
+      // A scope has only one live root. Unload the previous coordinator root
+      // immediately; the new role's fixed root is installed synchronously below
+      // (or the error is surfaced rather than leaving a half-open scope).
+      coordinatorFilters.delete(agent)
+      previousFilter.dispose()
+    }
     if (role) {
-      const removeRole = installRole(agent, role, () => roleInstructionFor(store.rolePromptOverrides(), role))
-      const removeTools = installTeamTools(agent, role, interactions, checkpoint)
-      const removeRecall = role === 'architect' ? agent.ctx.tools.register(createMemoryRecallTool(ctx, agent, () => {
-        const state = store.read(agent.session)
-        if (state?.role !== 'architect') throw new Error(`Session ${agent.id}: memory recall requires the architect role`)
-        return state.team
-      }, defaultDatabasePath)) : undefined
-      const removeBoundary = role === 'commander' || role === 'explorer' || role === 'searcher'
-        || role === 'executor' || role === 'reviewer' || role === 'operator'
-        ? boundary.install(agent)
-        : undefined
-      disposers.set(agent, () => { removeRecall?.(); removeBoundary?.(); removeTools(); removeRole() })
+      let removeRole: (() => void) | undefined
+      let removeTools: (() => void) | undefined
+      let removeRecall: (() => void) | undefined
+      let removeBoundary: (() => void) | undefined
+      let installedFilter: CoordinatorToolFilter | undefined
+      try {
+        removeRole = installRole(agent, role, () => roleInstructionFor(store.rolePromptOverrides(), role))
+        removeTools = installTeamTools(agent, role, interactions, checkpoint)
+        removeRecall = role === 'architect' ? agent.ctx.tools.register(createMemoryRecallTool(ctx, agent, () => {
+          const state = store.read(agent.session)
+          if (state?.role !== 'architect') throw new Error(`Session ${agent.id}: memory recall requires the architect role`)
+          return state.team
+        }, defaultDatabasePath)) : undefined
+        removeBoundary = role === 'commander' || role === 'explorer' || role === 'searcher'
+          || role === 'executor' || role === 'reviewer' || role === 'operator'
+          ? boundary.install(agent)
+          : undefined
+        if (coordinator !== undefined) {
+          const existing = coordinatorFilters.get(agent)
+          if (existing !== undefined && existing.role === coordinator) {
+            if (!existing.enabled) existing.enable()
+          } else {
+            installedFilter = installCoordinatorToolFilter(agent, coordinator)
+            coordinatorFilters.set(agent, installedFilter)
+          }
+          assertCoordinatorToolFilter(agent, coordinator)
+        }
+      } catch (error) {
+        removeBoundary?.()
+        removeRecall?.()
+        removeTools?.()
+        removeRole?.()
+        if (installedFilter !== undefined) {
+          coordinatorFilters.delete(agent)
+          installedFilter.dispose()
+        }
+        throw error
+      }
+      disposers.set(agent, () => {
+        removeBoundary?.()
+        removeRecall?.()
+        removeTools?.()
+        removeRole?.()
+      })
     }
     return role
   }
@@ -126,6 +196,8 @@ export async function apply(ctx: Context): Promise<void> {
     if (!disposers.has(agent) || agent.ctx.tools.get(required, agent) === undefined) {
       throw new Error(`Session ${agent.id}: ${role} role tools are not installed in its Agent scope`)
     }
+    const coordinator = coordinatorRole(role)
+    if (coordinator !== undefined) assertCoordinatorToolFilter(agent, coordinator)
   }
 
   ctx.on('agent/created', async ({ agent }) => {
@@ -135,8 +207,8 @@ export async function apply(ctx: Context): Promise<void> {
     return undefined
   })
   ctx.on('agent/disposed', ({ agent }) => {
-    disposers.get(agent)?.()
-    disposers.delete(agent)
+    disposeAgentResources(agent)
+    disposeAgentFilter(agent)
   })
   ctx.on('agent/status', ({ status }) => {
     if (status === 'idle') supervisor.request()
@@ -227,6 +299,8 @@ export async function apply(ctx: Context): Promise<void> {
       if (!toolSetNames.includes('team_status')) {
         throw new Error(`Session ${agent.id}: role ${role} is installed but the step tool set is missing team_status (${toolSetNames.join(', ') || 'empty'})`)
       }
+      const coordinator = coordinatorRole(role)
+      if (coordinator !== undefined) assertCoordinatorToolFilter(agent, coordinator)
     }
     const composed = ctx.agentPresets.composedPreset(agent.ctx)
     if (firstTurn && composed !== null && composed !== undefined && composed !== declaredPreset(agent)) {
@@ -325,8 +399,8 @@ export async function apply(ctx: Context): Promise<void> {
     await supervisor.stop()
     interactions.dispose()
     await store.close()
-    for (const dispose of disposers.values()) dispose()
-    disposers.clear()
+    for (const agent of [...disposers.keys()]) disposeAgentResources(agent)
+    for (const agent of [...coordinatorFilters.keys()]) disposeAgentFilter(agent)
   })
   for (const agent of ctx.agents.list()) configure(agent)
   supervisor.request()
