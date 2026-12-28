@@ -572,3 +572,14 @@ global 保存七类角色的全局系统提示词覆盖值。
 - 自动重放旧任务。
 
 这些机制不属于当前正常交互和 Supervisor 模型。
+
+
+## 12. Fork 记忆继承
+
+普通 DSH fork 继承 session 事件前缀，但 DSH 不复制架构师的 SQLite 记忆库。`ArchitectCompactionEngine` 和 `recall_memory` 在首次使用记忆前调用同一个幂等准备逻辑（`src/compaction/prepare.ts` → `src/compaction/inheritance.ts`），并可由 `agent/created` 的架构师路径提前触发；只作用于架构师，不改变指挥官、成员、团队状态或工具权限：
+
+- 只有 `header.isSeeded === true` 或存在 `session/end-seed { inherited: true }` 的继承前缀才会触发准备。
+- 只读取继承前缀中最后一个成功、完整且表面替换与摘要一致的 Architect checkpoint；失败/未完成、普通消息、分叉后的新 checkpoint 不算继承来源。
+- 来源从插件指定记忆目录（`storages/arch_team/architect_memory`）内的轻量版本索引 `version_index.sqlite` 发现；索引仅保存 compactionId → sessionId/snapshotId/checkpointSeq/sourceThroughSeq，无正文。索引缺失、过期或来源被删时，在目录内现有成功版本库重新发现；找不到一致来源时明确抛错且可重试，不用空库重压或回退更早版本。
+- 新会话的目标 DB 为空时，以源库只读版本创建新 DB：保留目标 checkpoint 之前的成功历史 snapshot、slice_number、snapshot_member 成员、memory_event、compaction_run 及 append-only memory_link（两端均已导入的成功事件），并只以目标 checkpoint 的 snapshot 为 active；原子写入后可见。已有目标数据仅在严格匹配同一 checkpoint/active 状态，或该继承 checkpoint 仍在其历史 snapshot 中且分支已推进时幂等通过；冲突或 pending 数据不覆盖。不复制源库、团队账本或状态，不写源库。
+- 之后按 `sourceThroughSeq` 继续增量压缩；原 `recall_memory` ref 通过分支 SQLite 索引和分支 session log 继承的原始事件范围召回。多级 fork、删除来源库后继续独立发展和分支独立改写均不互写影响。

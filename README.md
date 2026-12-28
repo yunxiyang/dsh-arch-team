@@ -55,3 +55,8 @@ pnpm dsh --profile arch-team-web --host 127.0.0.1 --port 0 --no-open
 - **查找**：直接查看对应日期的 `.jsonl` 或使用 `jq`，例如 `jq -c 'select(.success == false)' ~/.dsh/storages/arch_team/recall_logs/*.jsonl`；若设置了 `DSH_HOME`，把 `~/.dsh` 替换为该目录。
 - **字段用途**：公共字段 `timestamp`、`sessionId`（调用日志的架构师 Session ID）、`callId`（DSH 工具调用 ID，对应原会话 `tool/call`、`tool/result`）、可选 `rootCallId`、`question`、`memories`（`{ref, content}` 原样副本）、`durationMs`、`success`、`extraction`（`{ role: "commander", provider?, model?, calls }`：`role` 表示提取使用指挥官模型而非架构师；`provider`/`model` 在选路成功后记录；`calls` 是实际发起的提取 LLM 流次数，不是切片数）。成功时带 `result`（仅 `tokenCount`、`truncated`、`stopReason`、`irrelevantRefs`、`unprocessedRefs`）；失败时带 `failure`（安全枚举 `stage` 与 `code`，不写异常文本）。
 - **记录时点与隔离**：成功返回前或异常原样抛出前写入；目录创建、清理、序列化或写入失败被静默忽略，不改变正常召回结果、原始抛错、取消语义或提示词/压缩行为。兼容活跃指挥官模型路由与持久化的指挥官模型选择；不记录请求头或其他模型选项。
+
+
+## Fork 记忆继承
+
+普通 DSH fork 后的架构师会话会在首次使用记忆前，按继承前缀中最后一个成功 Architect checkpoint，从本机架构师记忆目录内的来源版本库导入 fork 点完整记忆历史（独立分库，不写来源库；没有成功 Architect 压缩的 fork 保持普通空库行为）。版本发现使用无正文的轻量索引，缺失/过期索引会在同目录已有库中重新发现；已有冲突数据不会覆盖。详见 `docs/design.md`。

@@ -14,6 +14,8 @@ declare class ArchitectCompactionEngine extends BasicCompactionEngine {
   static inject: string[];
   static Config: z<ArchitectCompactionConfig>;
   private readonly stores;
+  private readonly versionIndex;
+  private readonly databasePath;
   private readonly dedupWindow;
   constructor(ctx: Context, config?: ArchitectCompactionConfig);
   previewCompactNow(agent: Agent): ArchitectCompactionPreview | null;
@@ -21,7 +23,9 @@ declare class ArchitectCompactionEngine extends BasicCompactionEngine {
   private planCompaction;
   compactRegion(start: SessionSeq, end: SessionSeq, agent: Agent, signal?: AbortSignal): Promise<CompactionResult>;
   compactNow(agent: Agent, signal: AbortSignal, sourceCommandId?: Parameters<BasicCompactionEngine['compactNow']>[2]): Promise<CompactionResult | null>;
+  private compactNowPrepared;
   private store;
+  private prepare;
   private llm;
   private targetOf;
   private recoverPending;

@@ -55,6 +55,8 @@ import {
   type SourceSegment,
 } from './source.ts'
 import { resolveCompactionTarget } from './target.ts'
+import { ArchitectMemoryIndex } from './version-index.ts'
+import { prepareSessionMemory, prepareSessionMemorySync } from './prepare.ts'
 
 const PROMPT_VERSION = 'architect-positive-runtime-v2'
 const SEGMENTATION_VERSION = 'char2-v2'
@@ -441,6 +443,8 @@ export class ArchitectCompactionEngine extends BasicCompactionEngine {
   static Config = architectCompactionConfig
 
   private readonly stores = new Map<string, ArchitectMemoryStore>()
+  private readonly versionIndex: ArchitectMemoryIndex
+  private readonly databasePath: (sessionId: string) => string
   private readonly dedupWindow: number
 
   constructor(ctx: Context, config: ArchitectCompactionConfig = {}) {
@@ -450,14 +454,19 @@ export class ArchitectCompactionEngine extends BasicCompactionEngine {
       throw new Error(`architect compaction dedupWindow must be a positive integer, got ${String(dedupWindow)}`)
     }
     this.dedupWindow = dedupWindow
+    const injectedPath = (config as ArchitectCompactionConfig & { databasePath?: (sessionId: string) => string }).databasePath
+    this.databasePath = injectedPath ?? defaultDatabasePath
+    this.versionIndex = new ArchitectMemoryIndex(this.databasePath)
     ctx.effect(() => () => {
       for (const store of this.stores.values()) store.close()
       this.stores.clear()
+      this.versionIndex.close()
     })
   }
 
   previewCompactNow(agent: Agent): ArchitectCompactionPreview | null {
     const session = agent.session
+    prepareSessionMemorySync(session, { versionIndex: this.versionIndex, databasePath: this.databasePath })
     const measurement = this.ctx.tokenMeter.measure(session)
     const range = selectCompactableRange(session, measurement, 0)
     if (range === null) return null
@@ -478,6 +487,7 @@ export class ArchitectCompactionEngine extends BasicCompactionEngine {
     trigger: CompactionTrigger,
     signal: AbortSignal,
   ): Promise<CompactionResult | null> {
+    await this.prepare(agent)
     if (trigger === 'context-overflow') return super.compactIfNeeded(agent, trigger, signal)
 
     const session = agent.session
@@ -533,6 +543,7 @@ export class ArchitectCompactionEngine extends BasicCompactionEngine {
     agent: Agent,
     signal?: AbortSignal,
   ): Promise<CompactionResult> {
+    await this.prepare(agent)
     const result = await this.runCompaction(agent, start, end, signal, 'current-turn')
     if (result === null) throw new Error('architect compaction: selected range has no new source content')
     return result
@@ -544,6 +555,14 @@ export class ArchitectCompactionEngine extends BasicCompactionEngine {
     sourceCommandId?: Parameters<BasicCompactionEngine['compactNow']>[2],
   ): Promise<CompactionResult | null> {
     signal.throwIfAborted()
+    return this.prepare(agent).then(() => this.compactNowPrepared(agent, signal, sourceCommandId))
+  }
+
+  private compactNowPrepared(
+    agent: Agent,
+    signal: AbortSignal,
+    sourceCommandId?: Parameters<BasicCompactionEngine['compactNow']>[2],
+  ): Promise<CompactionResult | null> {
     try {
       return agent.runMaintenance(async agentSignal => {
         const operationSignal = AbortSignal.any([agentSignal, signal])
@@ -591,9 +610,15 @@ export class ArchitectCompactionEngine extends BasicCompactionEngine {
   private store(sessionId: string): ArchitectMemoryStore {
     let store = this.stores.get(sessionId)
     if (store !== undefined) return store
-    store = new ArchitectMemoryStore(sessionId, defaultDatabasePath(sessionId))
+    store = new ArchitectMemoryStore(sessionId, this.databasePath(sessionId), entry => {
+      try { this.versionIndex.register(entry) } catch { /* non-authoritative discovery index */ }
+    })
     this.stores.set(sessionId, store)
     return store
+  }
+
+  private async prepare(agent: Agent): Promise<void> {
+    await prepareSessionMemory(agent.session, { versionIndex: this.versionIndex, databasePath: this.databasePath })
   }
 
   private async llm(

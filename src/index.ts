@@ -18,6 +18,7 @@ import { StateStore } from './state/store.ts'
 import { TeamService, readyMessage } from './team.ts'
 import { installRole, roleForPreset, roleInstructionFor } from './roles.ts'
 import { createMemoryRecallTool } from './memory-recall.ts'
+import { prepareSessionMemory } from './compaction/prepare.ts'
 import { defaultDatabasePath } from './compaction/store.ts'
 import { Interactions } from './interactions.ts'
 import { installTeamTools } from './tools.ts'
@@ -202,6 +203,7 @@ export async function apply(ctx: Context): Promise<void> {
 
   ctx.on('agent/created', async ({ agent }) => {
     const role = configure(agent)
+    if (role === 'architect') await prepareSessionMemory(agent.session)
     if (role) assertConfigured(agent, role)
     if (role && role !== 'architect') await team.bindCreatedMember(agent, role)
     return undefined

@@ -17,6 +17,7 @@ import type {} from '@deepseek-ai/dsh-session-query'
 import { ArchitectMemoryStore, defaultDatabasePath, type ResolvedMemoryRef } from './compaction/store.ts'
 import { memoryExtractionPrompt, parseMemoryExtraction, type MemoryExtractionSegment } from './compaction/prompts.ts'
 import { projectedModelSelection } from './host/ledger-state.ts'
+import { prepareSessionMemory } from './compaction/prepare.ts'
 import {
   appendRecallLog,
   type RecallFailureCode,
@@ -183,6 +184,12 @@ function materialExcerpt(sourceMaterial: string, fromSeq: number, throughSeq: nu
 export class MemoryRecall {
   private readonly stores = new Map<string, ArchitectMemoryStore>()
   constructor(private readonly ctx: Context, private readonly databasePath: (sessionId: string) => string = defaultDatabasePath) {}
+
+  async prepare(session: { readonly sessionId: string; readonly agent?: Agent | undefined }): Promise<void> {
+    if (session.agent?.session !== undefined) {
+      await prepareSessionMemory(session.agent.session, { databasePath: this.databasePath })
+    }
+  }
   async recall(session: { readonly sessionId: string; readonly agent: Agent }, input: MemoryRecallInput, llm: MemoryRecallLlm, signal: AbortSignal, diagnostics?: RecallDiagnostics): Promise<MemoryRecallResult> {
     beginStage(diagnostics, 'validate')
     if (input.question.trim() === '') {
@@ -213,6 +220,7 @@ export class MemoryRecall {
       markFailure(diagnostics, 'validate', 'invalid_input')
       throw new Error('memory recall is empty')
     }
+    await this.prepare(session)
     beginStage(diagnostics, 'read')
     let store: ArchitectMemoryStore
     try {

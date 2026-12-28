@@ -92,6 +92,11 @@ export function defaultDatabasePath(sessionId: string): string {
   return join(root, 'storages', 'arch_team', 'architect_memory', `${sessionId}.sqlite`)
 }
 
+export function memoryDatabaseDirectory(): string {
+  const root = process.env.DSH_HOME ?? join(homedir(), '.dsh')
+  return join(root, 'storages', 'arch_team', 'architect_memory')
+}
+
 function numberOrNull(value: unknown): number | null {
   return typeof value === 'number' ? value : null
 }
@@ -193,6 +198,7 @@ export class ArchitectMemoryStore {
   constructor(
     sessionId: string,
     path: string,
+    private readonly onVersionActivated?: (entry: { readonly compactionId: string; readonly sessionId: string; readonly snapshotId: string; readonly checkpointSeq: number; readonly sourceThroughSeq: number }) => void,
   ) {
     this.sessionId = sessionId
     this.path = path
@@ -1067,6 +1073,17 @@ export class ArchitectMemoryStore {
         this.sessionId,
       )
       this.db.exec('COMMIT')
+      try {
+        this.onVersionActivated?.({
+          compactionId: input.compactionId,
+          sessionId: this.sessionId,
+          snapshotId: input.snapshotId,
+          checkpointSeq: input.checkpointSeq,
+          sourceThroughSeq: input.sourceThroughSeq,
+        })
+      } catch {
+        // The version index is a non-authoritative discovery cache.
+      }
     } catch (error) {
       this.db.exec('ROLLBACK')
       throw error
